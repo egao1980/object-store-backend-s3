@@ -39,6 +39,9 @@
            #:s3-http-request-url
            #:s3-http-request-headers
            #:s3-http-request-body
-           #:s3-http-request-query))
+           #:s3-http-request-query
+           #:s3-profile-not-found
+           #:s3-profile-not-found-profile
+           #:use-profile))
 
 (in-package #:object-store-backend-s3)

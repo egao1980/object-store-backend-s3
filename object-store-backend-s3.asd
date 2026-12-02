@@ -1,5 +1,5 @@
 (defsystem "object-store-backend-s3"
-  :version "0.2.1"
+  :version "0.3.0"
   :description "S3 / MinIO backend for object-store-protocol (SigV4; injectable HTTP)"
   :author "egao1980"
   :license "MIT"
@@ -33,6 +33,8 @@
                (:file "credentials-edge-test")
                (:file "profile-precedence-test")
                (:file "ini-compat-test")
+               (:file "botocore-profile-cases")
+               (:file "profile-botocore-test")
                (:file "head-object-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
