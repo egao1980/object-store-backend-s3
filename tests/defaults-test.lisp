@@ -78,25 +78,32 @@ aws_session_token = TOKENDEV
   path)
 
 (defun %unsetenv (name)
-  "Remove NAME from the environment (UIOP can only set it)."
-  #+sbcl (sb-alien:alien-funcall
-          (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
-          name)
+  "Remove NAME from the environment (UIOP can only set it). On Windows the
+   CRT's _putenv(\"NAME=\") removes it."
+  #+(and sbcl win32)
+  (sb-alien:alien-funcall
+   (sb-alien:extern-alien "_putenv" (function sb-alien:int sb-alien:c-string))
+   (format nil "~A=" name))
+  #+(and sbcl (not win32))
+  (sb-alien:alien-funcall
+   (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
+   name)
   #-sbcl (setf (uiop:getenv name) "")
   (values))
 
 (defun %call-with-aws-env (bindings thunk)
-  "THUNK with HOME at an empty temp dir, every +AWS-ENV-VARS+ unset, then
-   BINDINGS ((name . value) …) applied. THUNK gets the temp dir. Restores all.
-   Unset, not empty: botocore reads an empty AWS_PROFILE or AWS_CONFIG_FILE
-   as a value."
-  (let* ((names (cons "HOME" +aws-env-vars+))
+  "THUNK with HOME (and USERPROFILE, the home on Windows) at an empty temp
+   dir, every +AWS-ENV-VARS+ unset, then BINDINGS ((name . value) …)
+   applied. THUNK gets the temp dir. Restores all. Unset, not empty:
+   botocore reads an empty AWS_PROFILE or AWS_CONFIG_FILE as a value."
+  (let* ((names (list* "HOME" "USERPROFILE" +aws-env-vars+))
          (saved (mapcar (lambda (n) (cons n (uiop:getenv n))) names))
          (home (%temp-dir)))
     (unwind-protect
          (progn
            (dolist (n +aws-env-vars+) (%unsetenv n))
-           (setf (uiop:getenv "HOME") (uiop:native-namestring home))
+           (setf (uiop:getenv "HOME") (uiop:native-namestring home)
+                 (uiop:getenv "USERPROFILE") (uiop:native-namestring home))
            (loop for (n . v) in bindings do (setf (uiop:getenv n) v))
            (funcall thunk home))
       (loop for (n . v) in saved

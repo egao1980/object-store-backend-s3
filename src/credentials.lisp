@@ -41,17 +41,27 @@
                        (t (write-char char out) (incf i))))))))
 
 (defun %expand-user (string)
-  "STRING with a leading ~ or ~/ replaced by $HOME (else the user's home), as
-   Python's os.path.expanduser does on POSIX. ~USER is left as written."
-  (if (and (plusp (length string))
-           (char= (char string 0) #\~)
-           (or (= (length string) 1) (char= (char string 1) #\/)))
-      (let* ((home (string-right-trim
-                    "/" (or (uiop:getenv "HOME")
-                            (uiop:native-namestring (user-homedir-pathname)))))
-             (expanded (concatenate 'string home (subseq string 1))))
-        (if (plusp (length expanded)) expanded "/"))
-      string))
+  "STRING with a leading ~ or ~/ replaced by the home directory, as Python's
+   os.path.expanduser does: $HOME on POSIX, %USERPROFILE% (else
+   %HOMEDRIVE%%HOMEPATH%) on Windows, where ~\\ counts too, else the user's
+   home. ~USER is left as written."
+  (let* ((windows (uiop:os-windows-p))
+         (separators (if windows "/\\" "/")))
+    (if (and (plusp (length string))
+             (char= (char string 0) #\~)
+             (or (= (length string) 1) (find (char string 1) separators)))
+        (let* ((home (string-right-trim
+                      separators
+                      (or (if windows
+                              (or (uiop:getenv "USERPROFILE")
+                                  (let ((drive (uiop:getenv "HOMEDRIVE"))
+                                        (path (uiop:getenv "HOMEPATH")))
+                                    (and path (concatenate 'string (or drive "") path))))
+                              (uiop:getenv "HOME"))
+                          (uiop:native-namestring (user-homedir-pathname)))))
+               (expanded (concatenate 'string home (subseq string 1))))
+          (if (plusp (length expanded)) expanded "/"))
+        string)))
 
 (defun %aws-file (variable default)
   "botocore's config_file / credentials_file: VARIABLE when it is set (an

@@ -13,8 +13,8 @@
   "botocore's outcome → the condition type the chain signals for it.")
 
 (defun %expand-home (string home)
-  "STRING with {home} replaced by HOME's native namestring, no trailing /."
-  (let ((home (string-right-trim "/" (uiop:native-namestring home)))
+  "STRING with {home} replaced by HOME's native namestring, no trailing separator."
+  (let ((home (string-right-trim "/\\" (uiop:native-namestring home)))
         (at (search "{home}" string)))
     (if at
         (concatenate 'string (subseq string 0 at) home
@@ -48,14 +48,19 @@
 
 (deftest profile-selection-matches-botocore
   (dolist (case +botocore-profile-cases+)
-    (destructuring-bind (&key name doc expect &allow-other-keys) case
+    (destructuring-bind (&key name doc expect env &allow-other-keys) case
       (testing (format nil "~A: ~A" name doc)
-        (let ((got (%run-botocore-case case)))
-          (ok (%botocore-outcome-p expect got)
-              (format nil "botocore ~S, got ~A" expect
-                      (if (typep got 'condition)
-                          (format nil "~S: ~A" (type-of got) got)
-                          (format nil "~S" got)))))))))
+        (if (and (uiop:os-windows-p)
+                 (find "" env :key #'cdr :test #'string=))
+            ;; The Windows CRT environment cannot hold an empty variable:
+            ;; _putenv("NAME=") removes it.
+            (skip "an empty variable cannot be set on Windows")
+            (let ((got (%run-botocore-case case)))
+              (ok (%botocore-outcome-p expect got)
+                  (format nil "botocore ~S, got ~A" expect
+                          (if (typep got 'condition)
+                              (format nil "~S: ~A" (type-of got) got)
+                              (format nil "~S" got))))))))))
 
 (deftest unknown-profile-restart
   (testing "USE-PROFILE retries the chain with another profile as :profile"
