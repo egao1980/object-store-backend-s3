@@ -48,9 +48,9 @@
 
 (defparameter +aws-env-vars+
   '("AWS_ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "AWS_SESSION_TOKEN"
-    "AWS_PROFILE" "AWS_DEFAULT_PROFILE"
+    "AWS_SECURITY_TOKEN" "AWS_PROFILE" "AWS_DEFAULT_PROFILE"
     "AWS_SHARED_CREDENTIALS_FILE" "AWS_CONFIG_FILE")
-  "Environment the chain may read. Empty counts as unset (botocore).")
+  "Environment the chain may read; tests run with each unset.")
 
 (defparameter +credentials-file+
   "[default]
@@ -77,19 +77,30 @@ aws_session_token = TOKENDEV
     (write-string text s))
   path)
 
+(defun %unsetenv (name)
+  "Remove NAME from the environment (UIOP can only set it)."
+  #+sbcl (sb-alien:alien-funcall
+          (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
+          name)
+  #-sbcl (setf (uiop:getenv name) "")
+  (values))
+
 (defun %call-with-aws-env (bindings thunk)
-  "THUNK with HOME at an empty temp dir, every +AWS-ENV-VARS+ cleared, then
-   BINDINGS ((name . value) …) applied. THUNK gets the temp dir. Restores all."
+  "THUNK with HOME at an empty temp dir, every +AWS-ENV-VARS+ unset, then
+   BINDINGS ((name . value) …) applied. THUNK gets the temp dir. Restores all.
+   Unset, not empty: botocore reads an empty AWS_PROFILE or AWS_CONFIG_FILE
+   as a value."
   (let* ((names (cons "HOME" +aws-env-vars+))
          (saved (mapcar (lambda (n) (cons n (uiop:getenv n))) names))
          (home (%temp-dir)))
     (unwind-protect
          (progn
-           (dolist (n +aws-env-vars+) (setf (uiop:getenv n) ""))
+           (dolist (n +aws-env-vars+) (%unsetenv n))
            (setf (uiop:getenv "HOME") (uiop:native-namestring home))
            (loop for (n . v) in bindings do (setf (uiop:getenv n) v))
            (funcall thunk home))
-      (loop for (n . v) in saved do (setf (uiop:getenv n) (or v "")))
+      (loop for (n . v) in saved
+            do (if v (setf (uiop:getenv n) v) (%unsetenv n)))
       (uiop:delete-directory-tree home :validate t :if-does-not-exist :ignore))))
 
 (defmacro %with-aws-env ((home &rest bindings) &body body)
