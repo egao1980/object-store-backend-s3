@@ -18,6 +18,24 @@
            #:environment-credentials
            #:shared-credentials-file-credentials
            #:config-file-credentials
+           #:assume-role-credentials
+           #:web-identity-credentials
+           #:sso-credentials
+           #:credential-process-credentials
+           #:container-credentials
+           #:instance-metadata-credentials
+           #:s3-backend-credential-expiry
+           #:*container-credentials-host*
+           #:*credential-retry-sleep*
+           #:*advisory-refresh-seconds*
+           #:*mandatory-refresh-seconds*
+           #:s3-credential-error
+           #:s3-credential-error-provider
+           #:s3-credential-config-error
+           #:s3-mfa-code-required
+           #:s3-mfa-code-required-serial
+           #:configured-endpoint-url
+           #:default-s3-endpoint
            #:send-with-http-protocol
 
            #:octets-to-hex
@@ -40,6 +58,7 @@
            #:s3-http-request-headers
            #:s3-http-request-body
            #:s3-http-request-query
+           #:s3-http-request-timeout
            #:s3-profile-not-found
            #:s3-profile-not-found-profile
            #:use-profile))
