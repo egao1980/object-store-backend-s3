@@ -5,7 +5,8 @@
   url
   headers
   body
-  query)
+  query
+  timeout)
 
 (defclass s3-backend (object-store)
   ((endpoint :initarg :endpoint :accessor s3-backend-endpoint
@@ -22,32 +23,46 @@
    (bucket :initarg :bucket :accessor s3-backend-bucket :initform nil)
    (http-fn :initarg :http-fn :accessor s3-backend-http-fn :initform nil
             :documentation "Function of one S3-HTTP-REQUEST → response; NIL sends through http-protocol (SEND-WITH-HTTP-PROTOCOL).")
-   (service :initarg :service :accessor s3-backend-service :initform "s3")))
+   (service :initarg :service :accessor s3-backend-service :initform "s3")
+   (credential-provider :initform nil :accessor s3-backend-credential-provider
+                        :documentation "The chain provider that gave the keys (refreshed through it), NIL for explicit keys.")
+   (credential-expiry :initform nil :accessor s3-backend-credential-expiry
+                      :documentation "Unix seconds when the chain's temporary keys expire, or NIL.")))
 
 (defun make-s3-backend (&key endpoint region access-key secret-key session-token
                              profile bucket http-fn)
   "An S3-BACKEND (boto3 client shape).
 
    ACCESS-KEY / SECRET-KEY (+ SESSION-TOKEN): explicit credentials. Without
-   them the first request resolves *S3-CREDENTIAL-PROVIDERS*: AWS_ACCESS_KEY_ID
-   / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN, then PROFILE (else AWS_PROFILE,
-   AWS_DEFAULT_PROFILE, \"default\") in the shared credentials file
-   (AWS_SHARED_CREDENTIALS_FILE, else ~/.aws/credentials), then the config
-   file (AWS_CONFIG_FILE, else ~/.aws/config). See S3-BACKEND-CREDENTIALS.
-   REGION: explicit, else AWS_REGION, AWS_DEFAULT_REGION, \"us-east-1\".
+   them the first request resolves *S3-CREDENTIAL-PROVIDERS* (botocore's
+   chain: environment, assume-role, web identity, SSO, shared files,
+   credential_process, container, IMDS). See S3-BACKEND-CREDENTIALS.
+   PROFILE: else AWS_DEFAULT_PROFILE, AWS_PROFILE, \"default\".
+   REGION: explicit, else AWS_REGION, AWS_DEFAULT_REGION, the profile's
+   region, \"us-east-1\".
+   ENDPOINT: explicit, else AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL, the
+   profile's services section, its endpoint_url (CONFIGURED-ENDPOINT-URL),
+   else the region's S3 endpoint (DEFAULT-S3-ENDPOINT).
    HTTP-FN: function of one S3-HTTP-REQUEST → response (a list
    (status body headers) or an http-protocol:http-response); NIL sends
-   through http-protocol (SEND-WITH-HTTP-PROTOCOL)."
-  (make-instance 's3-backend
-                 :endpoint (or endpoint "https://s3.amazonaws.com")
-                 :region (or region (%env "AWS_REGION") (%env "AWS_DEFAULT_REGION")
-                             "us-east-1")
-                 :access-key access-key
-                 :secret-key secret-key
-                 :session-token session-token
-                 :profile profile
-                 :bucket bucket
-                 :http-fn http-fn))
+   through http-protocol (SEND-WITH-HTTP-PROTOCOL). Credential requests
+   (container, IMDS, STS) go through it too."
+  (let ((backend (make-instance 's3-backend
+                                :endpoint endpoint
+                                :region region
+                                :access-key access-key
+                                :secret-key secret-key
+                                :session-token session-token
+                                :profile profile
+                                :bucket bucket
+                                :http-fn http-fn)))
+    (unless region
+      (setf (s3-backend-region backend) (%resolve-region backend)))
+    (unless endpoint
+      (setf (s3-backend-endpoint backend)
+            (or (configured-endpoint-url backend "s3")
+                (default-s3-endpoint (s3-backend-region backend)))))
+    backend))
 
 (defun use-s3-backend (&rest args &key &allow-other-keys)
   (setf object-store-protocol:*object-store* (apply #'make-s3-backend args)))
@@ -156,13 +171,15 @@
    → http-protocol:http-response. The body is kept as S3 stored it (no
    Content-Encoding decoding); 4xx/5xx come back as responses."
   (check-type request s3-http-request)
-  (http:request (s3-http-request-method request)
-                (s3-http-request-url request)
-                :backend (%default-http-backend)
-                :headers (s3-http-request-headers request)
-                :content (s3-http-request-body request)
-                :decompress nil
-                :raise-for-status nil))
+  (apply #'http:request (s3-http-request-method request)
+         (s3-http-request-url request)
+         :backend (%default-http-backend)
+         :headers (s3-http-request-headers request)
+         :content (s3-http-request-body request)
+         :decompress nil
+         :raise-for-status nil
+         (let ((timeout (s3-http-request-timeout request)))
+           (and timeout (list :timeout timeout)))))
 
 (defun %invoke-http (backend req)
   "Send REQ (an S3-HTTP-REQUEST) with BACKEND's http-fn, else

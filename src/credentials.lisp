@@ -3,7 +3,7 @@
 ;;; AWS credential chain (botocore CredentialResolver shape): an ordered list
 ;;; of providers, the first that yields credentials wins. Explicit keys on
 ;;; the backend come before the list; the result is cached on the backend.
-;;; Not here yet: container / instance metadata, SSO, assume-role (#6).
+;;; The providers that need HTTP or a process are in providers.lisp (#6).
 
 (defun %env (name)
   "Environment variable NAME, or NIL when unset or empty (botocore)."
@@ -161,19 +161,20 @@
       (finish)
       (nreverse words))))
 
-(defun %config-profiles (sections)
+(defun %config-profiles (sections &optional (prefix "profile"))
   "botocore's build_profile_map over the config file's SECTIONS: [default],
    and any section starting with \"profile\" whose shlex split is exactly two
    words, named by the second ([profile dev], [profile \"my dev\"], even
    [profilex dev]). A later section of the same name wins, so [default] and
-   [profile default] are the same profile. ((NAME . OPTIONS) ...)."
+   [profile default] are the same profile. ((NAME . OPTIONS) ...). PREFIX
+   \"sso-session\" or \"services\" gives those sections the same way."
   (let ((profiles '()))
     (dolist (section sections (nreverse profiles))
       (let* ((key (car section))
-             (name (cond ((uiop:string-prefix-p "profile" key)
+             (name (cond ((uiop:string-prefix-p prefix key)
                           (let ((parts (%shlex-split key)))
                             (and (= (length parts) 2) (second parts))))
-                         ((string= key "default") key))))
+                         ((and (string= prefix "profile") (string= key "default")) key))))
         (when name
           (setf profiles (remove name profiles :key #'car :test #'string=))
           (push (cons name (cdr section)) profiles))))))
@@ -199,6 +200,93 @@
                          (if present-p value (gethash "aws_security_token" options)))))
             (values key secret (and token (plusp (length token)) token))))))))
 
+;;; Conditions beyond OBJECT-STORE-ERROR (botocore's exception names in the
+;;; docstrings; the parity suite maps one to the other).
+
+(define-condition s3-credential-error (object-store-error)
+  ((provider :initarg :provider :initform nil :reader s3-credential-error-provider))
+  (:documentation "A credential provider was configured but could not give
+credentials: a failing credential_process, a container or IMDS endpoint that
+answered badly, an STS error, an SSO profile (botocore's
+CredentialRetrievalError, MetadataRetrievalError, ClientError, ...).
+PROVIDER names it (\"container-role\", \"iam-role\", \"assume-role\", ...)."))
+
+(define-condition s3-credential-config-error (object-store-error)
+  ((profile :initarg :profile :initform nil :reader s3-credential-config-error-profile))
+  (:documentation "The shared files configure credentials in a way that
+cannot work: a missing or looping source_profile, an unknown
+credential_source, a services section that does not exist (botocore's
+InvalidConfigError, InfiniteLoopConfigError)."))
+
+(define-condition s3-mfa-code-required (s3-credential-error)
+  ((serial :initarg :serial :reader s3-mfa-code-required-serial))
+  (:documentation "Assume-role with mfa_serial needs a token code. Restart
+USE-VALUE supplies it (botocore prompts with getpass)."))
+
+;;; The shared files as botocore's session.full_config sees them: config
+;;; profiles, then the credentials file's sections merged over them.
+
+(defun %full-config ()
+  "(values PROFILES SSO-SESSIONS SERVICES), each ((NAME . OPTIONS) ...).
+   A profile's OPTIONS are a fresh table: its config file options, then the
+   credentials file section of the same name over them (botocore's
+   full_config), so role_arn or region may sit in either file."
+  (let* ((config (%ini-sections (%config-file)))
+         (profiles (mapcar (lambda (entry)
+                             (cons (car entry) (%copy-options (cdr entry))))
+                           (%config-profiles config))))
+    (dolist (section (%ini-sections (%credentials-file)))
+      (let ((existing (assoc (car section) profiles :test #'string=)))
+        (if existing
+            (maphash (lambda (k v) (setf (gethash k (cdr existing)) v)) (cdr section))
+            (setf profiles (append profiles
+                                   (list (cons (car section)
+                                               (%copy-options (cdr section)))))))))
+    (values profiles
+            (%config-profiles config "sso-session")
+            (%config-profiles config "services"))))
+
+(defun %copy-options (table)
+  (let ((copy (make-hash-table :test (hash-table-test table))))
+    (maphash (lambda (k v) (setf (gethash k copy) v)) table)
+    copy))
+
+(defun %profile-config (name)
+  "The merged options of profile NAME (%FULL-CONFIG), or NIL."
+  (%profile-options name (nth-value 0 (%full-config))))
+
+(defun %option (options name)
+  "Option NAME of OPTIONS (a table or NIL), NIL when absent."
+  (and options (values (gethash name options))))
+
+(defun %scoped-option (backend name)
+  "Option NAME of BACKEND's profile (botocore's scoped config)."
+  (%option (%profile-config (%profile-name backend)) name))
+
+(defun %config-variable (backend option variable)
+  "botocore's config chain for one variable: environment VARIABLE (set and
+   not empty), else OPTION in BACKEND's profile, else NIL."
+  (or (%env variable) (%scoped-option backend option)))
+
+(defun %true-p (value)
+  "botocore's ensure_boolean on a string: \"true\" in any case."
+  (and (stringp value) (string-equal value "true")))
+
+;;; Profile providers, by profile name. botocore's ProfileProviderBuilder:
+;;; the default chain and a source_profile run the same ones.
+
+(defun %shared-file-credentials (profile)
+  (let ((path (%credentials-file)))
+    (when path
+      (%mapping-credentials (format nil "~A [~A]" (uiop:native-namestring path) profile)
+                            (%profile-options profile (%ini-sections path))))))
+
+(defun %config-file-credentials (profile)
+  (let ((path (%config-file)))
+    (when path
+      (%mapping-credentials (format nil "~A (profile ~A)" (uiop:native-namestring path) profile)
+                            (%profile-options profile (%config-profiles (%ini-sections path)))))))
+
 (defun environment-credentials (backend)
   "AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY (+ AWS_SESSION_TOKEN, or the
    legacy AWS_SECURITY_TOKEN), as botocore's EnvProvider: passes without a
@@ -208,35 +296,30 @@
    create_credential_resolver does for Session(profile_name=...) and
    `aws --profile`. A profile taken from AWS_PROFILE leaves it first."
   (unless (s3-backend-profile backend)
-    (let ((key (%env "AWS_ACCESS_KEY_ID")))
-      (when key
-        (let ((secret (%env "AWS_SECRET_ACCESS_KEY")))
-          (unless secret
-            (error 'object-store-error
-                   :message "S3: partial credentials in the environment (AWS_SECRET_ACCESS_KEY missing)"))
-          (values key secret
-                  (or (%env "AWS_SESSION_TOKEN") (%env "AWS_SECURITY_TOKEN"))))))))
+    (%environment-keys)))
+
+(defun %environment-keys ()
+  (let ((key (%env "AWS_ACCESS_KEY_ID")))
+    (when key
+      (let ((secret (%env "AWS_SECRET_ACCESS_KEY")))
+        (unless secret
+          (error 'object-store-error
+                 :message "S3: partial credentials in the environment (AWS_SECRET_ACCESS_KEY missing)"))
+        (values key secret
+                (or (%env "AWS_SESSION_TOKEN") (%env "AWS_SECURITY_TOKEN")))))))
 
 (defun shared-credentials-file-credentials (backend)
   "The profile's section of AWS_SHARED_CREDENTIALS_FILE, else
    ~/.aws/credentials: [NAME] as written ([profile NAME] there is the
    profile \"profile NAME\"), the default profile in [default]."
-  (let ((path (%credentials-file))
-        (profile (%profile-name backend)))
-    (when path
-      (%mapping-credentials (format nil "~A [~A]" (uiop:native-namestring path) profile)
-                            (%profile-options profile (%ini-sections path))))))
+  (%shared-file-credentials (%profile-name backend)))
 
 (defun config-file-credentials (backend)
   "Keys in the profile's section of AWS_CONFIG_FILE, else ~/.aws/config:
    [profile NAME], the default profile in [default] or [profile default]
    (botocore's build_profile_map). Keys are never mixed with the credentials
    file's: each file's provider reads its own section."
-  (let ((path (%config-file))
-        (profile (%profile-name backend)))
-    (when path
-      (%mapping-credentials (format nil "~A (profile ~A)" (uiop:native-namestring path) profile)
-                            (%profile-options profile (%config-profiles (%ini-sections path)))))))
+  (%config-file-credentials (%profile-name backend)))
 
 (define-condition s3-profile-not-found (object-store-error)
   ((profile :initarg :profile :reader s3-profile-not-found-profile))
@@ -279,20 +362,75 @@ provider runs, so environment keys do not hide it. Restart USE-PROFILE."))
 
 (defvar *s3-credential-providers*
   '(environment-credentials
+    assume-role-credentials
+    web-identity-credentials
+    sso-credentials
     shared-credentials-file-credentials
-    config-file-credentials)
-  "Credential providers tried in order when a backend has no explicit keys.
-   Each is a function of the backend → (values access-key secret-key
-   session-token), or NIL to pass. Push your own (instance metadata, a
-   vault) to extend the chain.")
+    credential-process-credentials
+    config-file-credentials
+    container-credentials
+    instance-metadata-credentials)
+  "Credential providers tried in order when a backend has no explicit keys:
+   botocore's default chain. Each is a function of the backend →
+   (values access-key secret-key session-token expiry), or NIL to pass.
+   EXPIRY (optional) is Unix seconds: such keys are refreshed through the
+   same provider before they expire. Push your own (a vault) to extend it.")
+
+(defvar *advisory-refresh-seconds* (* 15 60)
+  "Temporary keys this close to expiry are refreshed; a failed refresh keeps
+   the old keys (botocore's advisory window).")
+
+(defvar *mandatory-refresh-seconds* (* 10 60)
+  "Temporary keys this close to expiry must be refreshed; a failed refresh
+   signals (botocore's mandatory window).")
+
+(defun %now-seconds ()
+  "Unix seconds now, from datetime-protocol's *CLOCK* (tests fix it)."
+  (stack-datetime:instant-seconds (stack-datetime:now)))
+
+(defun %store-credentials (backend provider key secret token expiry)
+  (setf (s3-backend-access-key backend) key
+        (s3-backend-secret-key backend) secret
+        (s3-backend-session-token backend) token
+        (s3-backend-credential-provider backend) provider
+        (s3-backend-credential-expiry backend) expiry))
+
+(defun %refresh-credentials (backend)
+  "botocore's RefreshableCredentials._refresh: inside the advisory window
+   ask BACKEND's provider again; inside the mandatory window a failure
+   signals, before it the old keys stay."
+  (let ((expiry (s3-backend-credential-expiry backend)))
+    (when expiry
+      (let ((remaining (- expiry (%now-seconds))))
+        (when (< remaining *advisory-refresh-seconds*)
+          (flet ((refresh ()
+                   (multiple-value-bind (key secret token new-expiry)
+                       (funcall (s3-backend-credential-provider backend) backend)
+                     (unless key
+                       (error 's3-credential-error
+                              :store backend
+                              :message "S3: the credential provider gave no credentials on refresh"))
+                     (%store-credentials backend (s3-backend-credential-provider backend)
+                                         key secret token new-expiry))))
+            (if (< remaining *mandatory-refresh-seconds*)
+                (refresh)
+                (handler-case (refresh)
+                  ((or object-store-error http-protocol:http-error) () nil)))))))))
 
 (defun s3-backend-credentials (backend)
   "(values access-key secret-key session-token) for BACKEND: its explicit
    keys, else the first of *S3-CREDENTIAL-PROVIDERS* that yields some (then
-   kept on BACKEND). Before the providers, a named profile must exist in
-   the shared files (S3-PROFILE-NOT-FOUND, as botocore). Signals
-   OBJECT-STORE-ERROR when there are no credentials, rather than signing as
-   Credential=NIL."
+   kept on BACKEND, and refreshed through the same provider when they carry
+   an expiry: *ADVISORY-REFRESH-SECONDS*, *MANDATORY-REFRESH-SECONDS*).
+   Before the providers, a named profile must exist in the shared files
+   (S3-PROFILE-NOT-FOUND, as botocore). Signals OBJECT-STORE-ERROR when
+   there are no credentials, rather than signing as Credential=NIL."
+  (when (s3-backend-credential-provider backend)
+    (%refresh-credentials backend)
+    (return-from s3-backend-credentials
+      (values (s3-backend-access-key backend)
+              (s3-backend-secret-key backend)
+              (s3-backend-session-token backend))))
   (let ((access-key (s3-backend-access-key backend))
         (secret-key (s3-backend-secret-key backend)))
     (if (or access-key secret-key)
@@ -306,9 +444,7 @@ provider runs, so environment keys do not hide it. Restart USE-PROFILE."))
                                    :message (format nil "S3: no AWS credentials. Pass :access-key / :secret-key, ~:[set AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, ~;~]or add [~A] to ~~/.aws/credentials"
                                                     (s3-backend-profile backend)
                                                     (%profile-name backend))))
-            (multiple-value-bind (key secret token) (funcall provider backend)
+            (multiple-value-bind (key secret token expiry) (funcall provider backend)
               (when key
-                (setf (s3-backend-access-key backend) key
-                      (s3-backend-secret-key backend) secret
-                      (s3-backend-session-token backend) token)
+                (%store-credentials backend provider key secret token expiry)
                 (return (values key secret token)))))))))
