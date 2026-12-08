@@ -1,7 +1,7 @@
 (in-package #:object-store-backend-s3)
 
-;;; SigV4 primitives over the stack: crypto-protocol (SHA-256, HMAC-SHA256 via
-;;; crypto-backend-ironclad) and encoding-protocol (UTF-8, hex). Kept as the
+;;; SigV4 primitives over the stack: crypto-protocol (SHA-256, HMAC-SHA256;
+;;; built in, or the loaded crypto backend) and encoding-protocol (UTF-8, hex). Kept as the
 ;;; exported names; no private hash or codec code.
 
 (defun utf8-octets (x)

@@ -289,3 +289,11 @@
       (ok (search "<PartNumber>1</PartNumber>" xml))
       (ok (search "&lt;" xml))
       (ng (search "a<b" xml)))))
+
+(deftest signing-needs-no-crypto-backend
+  "crypto-protocol's built-in SHA-256 / HMAC-SHA256 serve when no backend is set."
+  (let ((crypto-protocol:*crypto-backend* nil))
+    (ok (string= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                 (octets-to-hex (sha256 "abc"))))
+    (ok (string= "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+                 (octets-to-hex (hmac-sha256 "Jefe" "what do ya want for nothing?"))))))

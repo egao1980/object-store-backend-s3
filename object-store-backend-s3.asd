@@ -1,12 +1,13 @@
 (defsystem "object-store-backend-s3"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "S3 / MinIO backend for object-store-protocol (SigV4; injectable HTTP)"
   :author "egao1980"
   :license "MIT"
   :depends-on ("object-store-protocol"
                (:version "encoding-protocol" "0.3.0")
-               "crypto-protocol"
-               "crypto-backend-ironclad"
+               ;; SHA-256 and HMAC-SHA256 built into crypto-protocol 0.6.0
+               ;; (no backend; a loaded one takes over)
+               (:version "crypto-protocol" "0.6.0")
                "xml-protocol"
                "xml-backend-native"
                ;; the default http-fn (send-with-http-protocol)
