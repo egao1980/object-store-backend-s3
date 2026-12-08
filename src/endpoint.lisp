@@ -28,7 +28,8 @@
              (cdr (assoc "endpoint_url" (%parse-nested value) :test #'string=)))))))
 
 (defun configured-endpoint-url (backend service)
-  "botocore's configured endpoint for SERVICE (\"s3\", \"sts\"):
+  "botocore's configured endpoint for SERVICE (\"s3\", \"sts\", \"sso\",
+   \"sso-oidc\"; a hyphen is an underscore in the names):
    AWS_ENDPOINT_URL_<SERVICE>, AWS_ENDPOINT_URL, the profile's services
    section, the profile's endpoint_url. NIL when none, or when
    AWS_IGNORE_CONFIGURED_ENDPOINT_URLS / ignore_configured_endpoint_urls is
@@ -36,9 +37,9 @@
   (let ((options (%profile-config (%profile-name backend))))
     (unless (%true-p (or (%env "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")
                          (%option options "ignore_configured_endpoint_urls")))
-      (or (%env (format nil "AWS_ENDPOINT_URL_~A" (string-upcase service)))
+      (or (%env (format nil "AWS_ENDPOINT_URL_~A" (substitute #\_ #\- (string-upcase service))))
           (%env "AWS_ENDPOINT_URL")
-          (%services-endpoint options service)
+          (%services-endpoint options (substitute #\_ #\- service))
           (%option options "endpoint_url")))))
 
 (defun default-s3-endpoint (region)

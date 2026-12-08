@@ -21,6 +21,7 @@
            #:assume-role-credentials
            #:web-identity-credentials
            #:sso-credentials
+           #:*sso-token-refresh-seconds*
            #:credential-process-credentials
            #:container-credentials
            #:instance-metadata-credentials

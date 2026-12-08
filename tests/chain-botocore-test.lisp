@@ -15,6 +15,8 @@
     ("ValueError" . s3-credential-error)
     ("ClientError" . s3-credential-error)
     ("SSOTokenLoadError" . s3-credential-error)
+    ("UnauthorizedSSOTokenError" . s3-credential-error)
+    ("TokenRetrievalError" . s3-credential-error)
     ("InvalidConfigError" . s3-credential-config-error)
     ("InfiniteLoopConfigError" . s3-credential-config-error)
     ("ConfigParseError" . cl-stack-config:config-parse-error))
@@ -24,13 +26,29 @@
 (defun %chain-env-vars (case)
   (mapcar #'car (getf case :env)))
 
+(defun %expand-placeholder (text)
+  "{port} is done by the caller. {sha1:X} → hex SHA-1 of X (the SSO cache
+   name); {now+N} / {now-N} → UTC N seconds from now, as the cache writes it."
+  (cond ((uiop:string-prefix-p "sha1:" text)
+         (octets-to-hex (crypto-protocol:digest (utf8-octets (subseq text 5)) :algorithm :sha1)))
+        ((and (uiop:string-prefix-p "now" text) (> (length text) 4) (find (char text 3) "+-"))
+         (stack-datetime:print-rfc3339
+          (stack-datetime:make-instant (+ (object-store-backend-s3::%now-seconds) (parse-integer text :start 3)))))))
+
 (defun %expand-case (string home port)
-  (let ((at (search "{port}" string)))
-    (%expand-home (if at
-                      (concatenate 'string (subseq string 0 at) (princ-to-string port)
-                                   (%expand-case (subseq string (+ at 6)) home port))
-                      string)
-                  home)))
+  "STRING with {home}, {port}, {sha1:X} and {now±N} filled in."
+  (let* ((at (search "{" string))
+         (end (and at (position #\} string :start at)))
+         (name (and end (subseq string (1+ at) end)))
+         (value (cond ((null name) nil)
+                      ((string= name "port") (princ-to-string port))
+                      ((string= name "home") (string-right-trim "/\\" (uiop:native-namestring home)))
+                      (t (%expand-placeholder name)))))
+    (cond ((null at) string)
+          (value (concatenate 'string (subseq string 0 at) value
+                              (%expand-case (subseq string (1+ end)) home port)))
+          (t (concatenate 'string (subseq string 0 (1+ at))
+                          (%expand-case (subseq string (1+ at)) home port))))))
 
 (defun %run-chain-case (case port fn)
   "FN of a backend, with CASE's files and variables, or the condition."
@@ -39,7 +57,8 @@
      '()
      (lambda (home)
        (loop for (relative . text) in files
-             do (%write-file (merge-pathnames relative home) (%expand-case text home port)))
+             do (%write-file (merge-pathnames (%expand-case relative home port) home)
+                            (%expand-case text home port)))
        (loop for (name . value) in env
              do (setf (uiop:getenv name) (%expand-case value home port)))
        (handler-case
