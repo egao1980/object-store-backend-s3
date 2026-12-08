@@ -443,6 +443,18 @@ CREDENTIAL_CASES = [
     ("sso-as-source-profile", "an SSO profile as an assume-role source_profile",
      cfg(SSO_LEGACY + f"[profile top]\nrole_arn = {ROLE}r1\nsource_profile = dev\n",
          **sso_cache(START, "ssotok", FAR)), dict(SSO, **STS), "top", {}),
+    ("sso-session-as-source-profile", "an sso-session profile as a source_profile",
+     cfg(SSO_SESSION + f"[profile top]\nrole_arn = {ROLE}r1\nsource_profile = dev\n",
+         **sso_cache("my-sso", "sesstok", FAR)), dict(SSO, **STS), "top", {}),
+    ("sso-session-source-own-session", "a source_profile's token comes from its own sso-session",
+     cfg(SSO_SESSION + f"[profile top]\nrole_arn = {ROLE}r1\nsource_profile = dev\n"
+         "sso_session = top-sso\n"
+         f"[sso-session top-sso]\nsso_start_url = {START}\nsso_region = us-east-1\n",
+         **sso_cache("my-sso", "sesstok", FAR), **sso_cache("top-sso", "toptok", FAR)),
+     dict(SSO, **STS), "top", {}),
+    ("sso-session-source-refresh", "a source_profile's sso-session token is refreshed",
+     cfg(SSO_SESSION + f"[profile top]\nrole_arn = {ROLE}r1\nsource_profile = dev\n",
+         **sso_cache("my-sso", "oldtok", "{now+300}", REFRESH)), dict(SSO, **STS), "top", {}),
 ]
 
 
