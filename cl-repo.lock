@@ -81,8 +81,8 @@
  (:system "compression-protocol" :version "0.9.0" :index-digest
   "sha256:3333f87ef3bfb8d35a9bf6e0779dc1b5dc6f03413c93dc64b6c32ee03fb870ca"
   :registry "https://ghcr.io")
- (:system "crypto-protocol" :version "0.6.0" :index-digest
-  "sha256:b271058bbb8ee335a830b8d8971e3fb95b59add6478d22cae59fc2b0f58f0133"
+ (:system "crypto-protocol" :version "0.8.0" :index-digest
+  "sha256:d74c83ac67b1a2b994d12184ad2a8cca631cba0eefc5e108f7dbe5612e4df88f"
   :registry "https://ghcr.io")
  (:system "datetime-protocol" :version "0.6.0" :index-digest
   "sha256:e3caf81f761bc694f6fd6b97a6722db08bd8f805556743082dae1055694ce60c"
@@ -217,4 +217,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("object-store-backend-s3.asd"
-   "sha256:f14f7a67126d54076de75ec82cd3ce80f79744c99976c7904119185093b6a39c")))
+   "sha256:2859131b959b98823113b604542c5c539bad16e8b4afd03d0f1b6f68c4fd44b3")))

@@ -55,3 +55,37 @@ sso_region = us-east-1
           (ok (equal "cid" (gethash "clientId" json)) "registration kept")
           (ok (equal "2099-01-01T00:00:00Z" (gethash "registrationExpiresAt" json)))
           (ok (<= 3590 (- expires now) 3610) "expiresAt = now + expiresIn"))))))
+
+(deftest sso-refresh-cache-file-mode
+  ;; #17: the refreshed cache holds access + refresh tokens: 0600 as botocore
+  ;; (mkstemp + os.replace). No mode bits on Windows.
+  #+(and sbcl unix)
+  (with-stub (port)
+    (%with-aws-env (home ("AWS_ENDPOINT_URL_SSO" (format nil "http://127.0.0.1:~D/sso" port))
+                         ("AWS_ENDPOINT_URL_SSO_OIDC" (format nil "http://127.0.0.1:~D/oidc" port)))
+      (let* ((now (object-store-backend-s3::%now-seconds))
+             (path (object-store-backend-s3::%sso-cache-path "my-sso"))
+             (s3 (make-s3-backend :bucket "b" :profile "dev")))
+        (%write-file (merge-pathnames ".aws/config" home) +sso-session-config+)
+        (%write-file path
+                     (json-protocol:encode
+                      (list (cons "startUrl" "https://d.awsapps.com/start")
+                            (cons "region" "us-east-1")
+                            (cons "accessToken" "oldtok")
+                            (cons "expiresAt" (stack-datetime:print-rfc3339
+                                               (stack-datetime:make-instant (+ now 300))))
+                            (cons "clientId" "cid")
+                            (cons "clientSecret" "csecret")
+                            (cons "refreshToken" "rt1")
+                            (cons "registrationExpiresAt" "2099-01-01T00:00:00Z"))))
+        (sb-posix:chmod (uiop:native-namestring path) #o644)
+        (ok (equal "AKIDSSO-123456789012-Admin-REFRESHED-rt1" (s3-backend-credentials s3)))
+        (ok (= #o600 (logand #o777 (sb-posix:stat-mode
+                                    (sb-posix:stat (uiop:native-namestring path)))))
+            "refreshed cache file is 0600")
+        (ok (equal '("0ad374308c5a4e22f723adf10145eafad7c4031c.json")
+                   (mapcar #'file-namestring
+                           (uiop:directory-files (uiop:pathname-directory-pathname path))))
+            "no temp file left"))))
+  #-(and sbcl unix)
+  (skip "no POSIX mode bits"))

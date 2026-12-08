@@ -751,7 +751,59 @@ source_profile = dev
 ") (".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"ssotok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
      :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc") ("AWS_ENDPOINT_URL_STS" . "http://127.0.0.1:{port}/sts") ("AWS_DEFAULT_REGION" . "us-east-1"))
      :profile "top"
-     :expect (:keys "ASIA-r1-AKIDSSO-123456789012-Admin-ssotok" "SECRET-r1" "TOKEN-generated")))
+     :expect (:keys "ASIA-r1-AKIDSSO-123456789012-Admin-ssotok" "SECRET-r1" "TOKEN-generated"))
+    (:name "sso-session-as-source-profile"
+     :doc "an sso-session profile as a source_profile"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+[profile top]
+role_arn = arn:aws:iam::123456789012:role/r1
+source_profile = dev
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"sesstok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc") ("AWS_ENDPOINT_URL_STS" . "http://127.0.0.1:{port}/sts") ("AWS_DEFAULT_REGION" . "us-east-1"))
+     :profile "top"
+     :expect (:keys "ASIA-r1-AKIDSSO-123456789012-Admin-sesstok" "SECRET-r1" "TOKEN-generated"))
+    (:name "sso-session-source-own-session"
+     :doc "a source_profile's token comes from its own sso-session"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+[profile top]
+role_arn = arn:aws:iam::123456789012:role/r1
+source_profile = dev
+sso_session = top-sso
+[sso-session top-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"sesstok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}") (".aws/sso/cache/{sha1:top-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"toptok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc") ("AWS_ENDPOINT_URL_STS" . "http://127.0.0.1:{port}/sts") ("AWS_DEFAULT_REGION" . "us-east-1"))
+     :profile "top"
+     :expect (:keys "ASIA-r1-AKIDSSO-123456789012-Admin-sesstok" "SECRET-r1" "TOKEN-generated"))
+    (:name "sso-session-source-refresh"
+     :doc "a source_profile's sso-session token is refreshed"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+[profile top]
+role_arn = arn:aws:iam::123456789012:role/r1
+source_profile = dev
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now+300}\", \"clientId\": \"cid\", \"clientSecret\": \"csecret\", \"refreshToken\": \"rt1\", \"registrationExpiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc") ("AWS_ENDPOINT_URL_STS" . "http://127.0.0.1:{port}/sts") ("AWS_DEFAULT_REGION" . "us-east-1"))
+     :profile "top"
+     :expect (:keys "ASIA-r1-AKIDSSO-123456789012-Admin-REFRESHED-rt1" "SECRET-r1" "TOKEN-generated")))
   "botocore's Session(profile=PROFILE).get_credentials().get_frozen_credentials().")
 
 (defparameter +botocore-region-cases+
