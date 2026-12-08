@@ -1,5 +1,5 @@
-;;;; The local stand-in for the container endpoint, IMDS, STS and the SSO
-;;;; portal: the same answers as STUB in tests/fixtures/gen-chain.py (its
+;;;; The local stand-in for the container endpoint, IMDS, STS, the SSO
+;;;; portal and sso-oidc: the same answers as STUB in tests/fixtures/gen-chain.py (its
 ;;;; docstring is the spec), on an http-server-protocol server. Requests go
 ;;;; out through http-backend-async: never real AWS.
 
@@ -88,6 +88,41 @@
                               action role source role token +far-expiration+ action action)
                   "text/xml")))))
 
+(defun %json-reply (status alist &optional error-type)
+  (list status (list* :content-type "application/json"
+                      (and error-type (list :x-amzn-errortype error-type)))
+        (list (json-protocol:encode alist))))
+
+(defun %stub-sso (env)
+  "GetRoleCredentials: AKIDSSO-<account>-<role>-<token>; badtok → 401."
+  (let* ((query (quri:url-decode-params (or (getf env :query-string) "")))
+         (token (%stub-header env "x-amz-sso_bearer_token")))
+    (if (equal token "badtok")
+        (%json-reply 401 '(("message" . "Session token not found or invalid"))
+                     "UnauthorizedException")
+        (%json-reply 200
+                     (list (cons "roleCredentials"
+                                 (list (cons "accessKeyId"
+                                             (format nil "AKIDSSO-~A-~A-~A"
+                                                     (cdr (assoc "account_id" query :test #'string=))
+                                                     (cdr (assoc "role_name" query :test #'string=))
+                                                     token))
+                                       (cons "secretAccessKey" "SECRETSSO")
+                                       (cons "sessionToken" "TOKENSSO")
+                                       (cons "expiration" 4070908800000))))))))
+
+(defun %stub-oidc (env)
+  "CreateToken: REFRESHED-<refreshToken>; badrefresh → 400."
+  (let* ((json (json-protocol:decode (%stub-body env)))
+         (refresh (or (gethash "refreshToken" json) "")))
+    (if (or (not (equal (gethash "grantType" json) "refresh_token"))
+            (string= refresh "badrefresh"))
+        (%json-reply 400 '(("error" . "invalid_grant")) "InvalidGrantException")
+        (%json-reply 200 (list (cons "accessToken" (concatenate 'string "REFRESHED-" refresh))
+                               (cons "expiresIn" 3600)
+                               (cons "refreshToken" (concatenate 'string "NEW-" refresh))
+                               (cons "tokenType" "Bearer"))))))
+
 (defun %stub-app (hits)
   (lambda (env)
     (let ((method (getf env :request-method))
@@ -105,6 +140,8 @@
                      "application/json"))
             ((string= path "/seq/fail") (%reply 500 "fail"))
             ((uiop:string-prefix-p "/sts" path) (%stub-sts env))
+            ((string= path "/sso/federation/credentials") (%stub-sso env))
+            ((string= path "/oidc/token") (%stub-oidc env))
             (t (%reply 404 "not found"))))))
 
 (defun %free-port ()

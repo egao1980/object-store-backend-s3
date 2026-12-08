@@ -25,6 +25,7 @@ counts them.
 
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -68,7 +69,11 @@ class STUB(BaseHTTPRequestHandler):
                           TOKEN-<session name, "generated" for
                           botocore-session-*>[-<ExternalId>][-d<Duration>].
                           role/denied -> 403 AccessDenied.
-    /sso/federation/credentials  GET (x-amz-sso_bearer_token): AKIDSSO-<account>-<role>-<token>
+    /sso/federation/credentials  GET (x-amz-sso_bearer_token): AKIDSSO-<account>-<role>-<token>;
+                          token badtok -> 401 UnauthorizedException
+    /oidc/token           POST CreateToken (JSON): accessToken REFRESHED-<refreshToken>,
+                          expiresIn 3600, refreshToken NEW-<refreshToken>;
+                          refreshToken badrefresh -> 400 InvalidGrantException
     """
 
     def log_message(self, *args):
@@ -81,6 +86,24 @@ class STUB(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def reply_error(self, status, code, message):
+        data = json.dumps({"message": message}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("x-amzn-ErrorType", code)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def oidc_token(self, body):
+        req = json.loads(body or "{}")
+        refresh = req.get("refreshToken", "")
+        if req.get("grantType") != "refresh_token" or refresh == "badrefresh":
+            return self.reply_error(400, "InvalidGrantException", "invalid_grant")
+        self.reply(200, json.dumps({"accessToken": "REFRESHED-" + refresh, "expiresIn": 3600,
+                                    "refreshToken": "NEW-" + refresh, "tokenType": "Bearer"}),
+                   "application/json")
 
     def imds(self, method):
         prefix, _, rest = self.path.lstrip("/").partition("/")
@@ -120,6 +143,8 @@ class STUB(BaseHTTPRequestHandler):
         if path == "/sso/federation/credentials":
             q = dict(urllib.parse.parse_qsl(query))
             tok = self.headers.get("x-amz-sso_bearer_token")
+            if tok == "badtok":
+                return self.reply_error(401, "UnauthorizedException", "Session token not found or invalid")
             body = {"roleCredentials": {
                 "accessKeyId": f"AKIDSSO-{q.get('account_id')}-{q.get('role_name')}-{tok}",
                 "secretAccessKey": "SECRETSSO", "sessionToken": "TOKENSSO",
@@ -129,7 +154,10 @@ class STUB(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
-        form = dict(urllib.parse.parse_qsl(self.rfile.read(length).decode()))
+        raw = self.rfile.read(length).decode()
+        if self.path == "/oidc/token":
+            return self.oidc_token(raw)
+        form = dict(urllib.parse.parse_qsl(raw))
         action = form.get("Action")
         role = form.get("RoleArn", "").rsplit("/", 1)[-1]
         if role == "denied":
@@ -188,6 +216,25 @@ def cfg(text, **more):
     files = {".aws/config": text}
     files.update(more)
     return files
+
+
+SSO = {"AWS_ENDPOINT_URL_SSO": "http://127.0.0.1:{port}/sso",
+       "AWS_ENDPOINT_URL_SSO_OIDC": "http://127.0.0.1:{port}/oidc"}
+START = "https://d.awsapps.com/start"
+SSO_PROFILE = "[profile dev]\nsso_account_id = 123456789012\nsso_role_name = Admin\n"
+SSO_LEGACY = SSO_PROFILE + f"sso_start_url = {START}\nsso_region = us-east-1\n"
+SSO_SESSION = (SSO_PROFILE + "sso_session = my-sso\n"
+               f"[sso-session my-sso]\nsso_start_url = {START}\nsso_region = us-east-1\n")
+REFRESH = {"clientId": "cid", "clientSecret": "csecret", "refreshToken": "rt1",
+           "registrationExpiresAt": FAR}
+
+
+def sso_cache(key, access_token, expires_at, extra=None):
+    """The token cache file for KEY (start URL or session name)."""
+    token = {"startUrl": START, "region": "us-east-1",
+             "accessToken": access_token, "expiresAt": expires_at}
+    token.update(extra or {})
+    return {f".aws/sso/cache/{{sha1:{key}}}.json": json.dumps(token)}
 
 
 # (name, doc, files, env, explicit profile, options)
@@ -357,8 +404,45 @@ CREDENTIAL_CASES = [
          **{".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json":
             json.dumps({"accessToken": "ssotok", "expiresAt": FAR,
                         "startUrl": "https://d.awsapps.com/start", "region": "us-east-1"})}),
-     {"AWS_ENDPOINT_URL_SSO": "http://127.0.0.1:{port}/sso"}, "dev",
-     {"pending": "SSO credentials (#14): cache key needs SHA-1"}),
+     dict(SSO), "dev", {}),
+    ("sso-legacy-expired", "a legacy cached token past expiresAt is refused before the call",
+     cfg(SSO_LEGACY, **sso_cache(START, "ssotok", "{now-60}")), dict(SSO), "dev", {}),
+    ("sso-legacy-unauthorized", "GetRoleCredentials answering 401 is an error",
+     cfg(SSO_LEGACY, **sso_cache(START, "badtok", FAR)), dict(SSO), "dev", {}),
+    ("sso-legacy-invalid-token", "a cached token without expiresAt is an error",
+     cfg(SSO_LEGACY, **{f".aws/sso/cache/{{sha1:{START}}}.json": json.dumps({"accessToken": "t"})}),
+     dict(SSO), "dev", {}),
+    ("sso-legacy-session-key-ignored", "a legacy profile does not read the sso-session cache key",
+     cfg(SSO_LEGACY, **sso_cache("my-sso", "ssotok", FAR)), dict(SSO), "dev", {}),
+    ("sso-session-token", "sso_session: the cache key is sha1(session name)",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "sesstok", FAR)), dict(SSO), "dev", {}),
+    ("sso-session-no-token", "sso_session without a cached token is an error",
+     cfg(SSO_SESSION, **sso_cache(START, "ssotok", FAR)), dict(SSO), "dev", {}),
+    ("sso-session-refresh", "a token inside the 15-minute window is refreshed (CreateToken)",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "oldtok", "{now+300}", REFRESH)), dict(SSO), "dev", {}),
+    ("sso-session-refresh-expired", "an expired token with a refresh token is refreshed",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "oldtok", "{now-60}", REFRESH)), dict(SSO), "dev", {}),
+    ("sso-session-refresh-outside-window", "a token with more than 15 minutes left is used as is",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "oldtok", "{now+3600}", REFRESH)), dict(SSO), "dev", {}),
+    ("sso-session-refresh-fails", "a failed refresh keeps a token that has not expired",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "oldtok", "{now+300}",
+                                  dict(REFRESH, refreshToken="badrefresh"))), dict(SSO), "dev", {}),
+    ("sso-session-refresh-fails-expired", "a failed refresh of an expired token is an error",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "oldtok", "{now-60}",
+                                  dict(REFRESH, refreshToken="badrefresh"))), dict(SSO), "dev", {}),
+    ("sso-session-expired-no-refresh", "an expired token without refresh fields is an error",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "oldtok", "{now-60}")), dict(SSO), "dev", {}),
+    ("sso-session-registration-expired", "an expired client registration means no refresh",
+     cfg(SSO_SESSION, **sso_cache("my-sso", "oldtok", "{now-60}",
+                                  dict(REFRESH, registrationExpiresAt="{now-60}"))), dict(SSO), "dev", {}),
+    ("sso-session-missing", "sso_session naming a missing [sso-session] is an error",
+     cfg(SSO_PROFILE + "sso_session = nosuch\n"), dict(SSO), "dev", {}),
+    ("sso-session-inconsistent", "a profile value that differs from its sso-session is an error",
+     cfg(SSO_SESSION.replace("sso_session = my-sso\n", "sso_session = my-sso\nsso_region = eu-west-1\n"),
+         **sso_cache("my-sso", "sesstok", FAR)), dict(SSO), "dev", {}),
+    ("sso-as-source-profile", "an SSO profile as an assume-role source_profile",
+     cfg(SSO_LEGACY + f"[profile top]\nrole_arn = {ROLE}r1\nsource_profile = dev\n",
+         **sso_cache(START, "ssotok", FAR)), dict(SSO, **STS), "top", {}),
 ]
 
 
@@ -425,8 +509,13 @@ def clean_environ(home):
 
 
 def expand(text, home, port):
+    import datetime
     import hashlib
     text = text.replace("{home}", home).replace("{port}", str(port))
+    # {now+N} / {now-N}: UTC N seconds from now, as the SSO cache writes it
+    for m in re.findall(r"\{now([+-]\d+)\}", text):
+        at = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(m))
+        text = text.replace("{now" + m + "}", at.strftime("%Y-%m-%dT%H:%M:%SZ"))
     while "{sha1:" in text:
         at = text.index("{sha1:")
         end = text.index("}", at)

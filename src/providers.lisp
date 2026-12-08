@@ -365,32 +365,183 @@
    :profile ignores the variables, as botocore does."
   (%web-identity-credentials backend (%profile-name backend) (s3-backend-profile backend)))
 
-;;; SSO: detected, not fetched yet
+;;; SSO (botocore SSOProvider, SSOTokenLoader, SSOTokenProvider)
 
-(defun %sso-credentials (profile)
+(defvar *sso-token-refresh-seconds* (* 15 60)
+  "An sso-session token this close to expiry is refreshed through sso-oidc
+   CreateToken (botocore's SSOTokenProvider._REFRESH_WINDOW).")
+
+(defun %sso-cache-path (key)
+  "~/.aws/sso/cache/<sha1(KEY)>.json: KEY is the start URL (legacy) or the
+   sso-session name. SHA-1 only names the file (botocore's SSOTokenLoader)."
+  (merge-pathnames
+   (format nil ".aws/sso/cache/~A.json"
+           (octets-to-hex (crypto-protocol:digest (utf8-octets key) :algorithm :sha1)))
+   (uiop:ensure-directory-pathname (uiop:parse-native-namestring (%expand-user "~")))))
+
+(defun %sso-time (string)
+  "A cache timestamp → Unix seconds. Old AWS CLI v2 caches end in UTC."
+  (%parse-expiration (if (and (stringp string) (uiop:string-suffix-p string "UTC"))
+                         (concatenate 'string (subseq string 0 (- (length string) 3)) "Z")
+                         string)
+                     "sso"))
+
+(defun %sso-load-token (key)
+  "The cached token table for KEY; a missing file or one without
+   accessToken / expiresAt is an S3-CREDENTIAL-ERROR (SSOTokenLoadError)."
+  (let* ((path (%sso-cache-path key))
+         (token (and (probe-file path) (%decode-json (uiop:read-file-string path)))))
+    (unless (and token (stringp (%json-field token "accessToken"))
+                 (stringp (%json-field token "expiresAt")))
+      (error 's3-credential-error :provider "sso"
+             :message (format nil "S3: ~:[no~;an invalid~] cached SSO token for ~A (~A); run `aws sso login`"
+                              (probe-file path) key (uiop:native-namestring path))))
+    token))
+
+(defun %sso-save-token (key token)
+  "Write TOKEN (an alist, botocore's key order) as KEY's cache file."
+  (let ((path (%sso-cache-path key)))
+    (ensure-directories-exist path)
+    (with-open-file (out path :direction :output :if-exists :supersede
+                              :external-format :utf-8)
+      (write-string (json-protocol:encode token) out))
+    path))
+
+(defun %service-url (backend service prefix region)
+  (string-right-trim
+   "/" (or (configured-endpoint-url backend service)
+           (format nil "https://~A.~A.~A" prefix region (%partition-suffix region)))))
+
+(defun %sso-refresh-token (backend session-name start-url region token)
+  "sso-oidc CreateToken with TOKEN's refresh token → (values access-token
+   expiry), and the cache file rewritten; NIL when TOKEN cannot be refreshed
+   (fields missing, registration expired) or the call is refused."
+  (let ((fields (mapcar (lambda (name) (%json-field token name))
+                        '("refreshToken" "clientId" "clientSecret" "registrationExpiresAt"))))
+    (when (and (every #'stringp fields)
+               (> (%sso-time (fourth fields)) (%now-seconds)))
+      (destructuring-bind (refresh client-id client-secret registration) fields
+        (multiple-value-bind (status text)
+            (%credential-http backend :post
+                              (concatenate 'string (%service-url backend "sso-oidc" "oidc" region)
+                                           "/token")
+                              :headers '(("Content-Type" . "application/json"))
+                              :body (json-protocol:encode
+                                     (list (cons "grantType" "refresh_token")
+                                           (cons "clientId" client-id)
+                                           (cons "clientSecret" client-secret)
+                                           (cons "refreshToken" refresh))))
+          (let* ((json (and (= status 200) (%decode-json text)))
+                 (access (%json-field json "accessToken"))
+                 (expires-in (%json-field json "expiresIn")))
+            (when (and (stringp access) (realp expires-in))
+              (let ((expiry (+ (%now-seconds) (floor expires-in)))
+                    (new-refresh (%json-field json "refreshToken")))
+                (%sso-save-token
+                 session-name
+                 (append (list (cons "startUrl" start-url)
+                               (cons "region" region)
+                               (cons "accessToken" access)
+                               (cons "expiresAt" (stack-datetime:print-rfc3339
+                                                  (stack-datetime:make-instant expiry)))
+                               (cons "clientId" client-id)
+                               (cons "clientSecret" client-secret)
+                               (cons "registrationExpiresAt" registration))
+                         (and (stringp new-refresh)
+                              (list (cons "refreshToken" new-refresh)))))
+                (values access expiry)))))))))
+
+(defun %sso-access-token (backend config session-name)
+  "The bearer token for GetRoleCredentials. Legacy (no SESSION-NAME): the
+   cache for the start URL, refused once expired. sso-session: the cache for
+   the session name, refreshed inside *SSO-TOKEN-REFRESH-SECONDS*; a token
+   still expired after that is an S3-CREDENTIAL-ERROR."
+  (let* ((start-url (gethash "sso_start_url" config))
+         (token (%sso-load-token (or session-name start-url)))
+         (access (%json-field token "accessToken"))
+         (expiry (%sso-time (%json-field token "expiresAt"))))
+    (when (and session-name (< (- expiry (%now-seconds)) *sso-token-refresh-seconds*))
+      (multiple-value-bind (new-access new-expiry)
+          (%sso-refresh-token backend session-name start-url (gethash "sso_region" config) token)
+        (when new-access
+          (setf access new-access expiry new-expiry))))
+    (when (<= expiry (%now-seconds))
+      (error 's3-credential-error :provider "sso"
+             :message (format nil "S3: the SSO token for ~A has expired~:[~; and could not be refreshed~]; run `aws sso login`"
+                              (or session-name start-url) session-name)))
+    access))
+
+(defun %sso-role-credentials (backend config access)
+  "GetRoleCredentials → (values key secret token expiry)."
+  (let ((url (format nil "~A/federation/credentials?~A"
+                     (%service-url backend "sso" "portal.sso" (gethash "sso_region" config))
+                     (quri:url-encode-params
+                      (list (cons "role_name" (gethash "sso_role_name" config))
+                            (cons "account_id" (gethash "sso_account_id" config)))))))
+    (multiple-value-bind (status text)
+        (%credential-http backend :get url
+                          :headers (list (cons "x-amz-sso_bearer_token" access)
+                                         (cons "Accept" "application/json")))
+      (unless (= status 200)
+        (error 's3-credential-error :provider "sso"
+               :message (if (= status 401)
+                            "S3: the SSO token was refused (GetRoleCredentials 401); run `aws sso login`"
+                            (format nil "S3: SSO GetRoleCredentials failed (HTTP ~A): ~A" status text))))
+      (let* ((role (%json-field (%decode-json text) "roleCredentials"))
+             (key (%json-field role "accessKeyId"))
+             (secret (%json-field role "secretAccessKey"))
+             (expiration (%json-field role "expiration")))
+        (unless (and (stringp key) (stringp secret))
+          (error 's3-credential-error :provider "sso"
+                 :message "S3: SSO GetRoleCredentials answered without keys"))
+        (values key secret
+                (let ((token (%json-field role "sessionToken"))) (and (stringp token) token))
+                (and (realp expiration) (floor expiration 1000)))))))
+
+(defun %sso-config (profile)
+  "PROFILE's SSO settings, sso-session values over the profile's (botocore
+   _resolve_sso_session_reference) → (values CONFIG SESSION-NAME), or NIL
+   when PROFILE has neither sso_role_name nor sso_account_id."
   (let ((options (%profile-config profile)))
     (when (or (%option options "sso_role_name") (%option options "sso_account_id"))
       (let* ((session-name (%option options "sso_session"))
              (session (and session-name
-                           (or (%profile-options session-name
-                                                 (nth-value 1 (%full-config)))
+                           (or (%profile-options session-name (nth-value 1 (%full-config)))
                                (error 's3-credential-config-error :profile profile
                                       :message (format nil "S3: sso-session ~S does not exist" session-name)))))
-             (missing (remove-if (lambda (option)
-                                   (or (%option options option) (%option session option)))
-                                 '("sso_role_name" "sso_account_id" "sso_start_url" "sso_region"))))
-        (when missing
-          (error 's3-credential-config-error :profile profile
-                 :message (format nil "S3: profile ~S uses SSO but lacks ~{~A~^, ~}" profile missing)))
-        (error 's3-credential-error :provider "sso"
-               :message (format nil "S3: profile ~S uses SSO, which this backend does not support yet (object-store-backend-s3#14); run `aws configure export-credentials --profile ~A` or use credential_process"
-                                profile profile))))))
+             (config (%copy-options options)))
+        (when session
+          (maphash (lambda (name value)
+                     (let ((mine (%option options name)))
+                       (when (and mine (string/= mine value))
+                         (error 's3-credential-config-error :profile profile
+                                :message (format nil "S3: ~A is ~S in profile ~S but ~S in sso-session ~S"
+                                                 name mine profile value session-name))))
+                     (setf (gethash name config) value))
+                   session))
+        (let ((missing (remove-if (lambda (option) (%option config option))
+                                  '("sso_role_name" "sso_account_id" "sso_start_url" "sso_region"))))
+          (when missing
+            (error 's3-credential-config-error :profile profile
+                   :message (format nil "S3: profile ~S uses SSO but lacks ~{~A~^, ~}" profile missing))))
+        (values config session-name)))))
+
+(defun %sso-credentials (backend profile)
+  (multiple-value-bind (config session-name) (%sso-config profile)
+    (when config
+      (%sso-role-credentials backend config (%sso-access-token backend config session-name)))))
 
 (defun sso-credentials (backend)
-  "SSO profiles (sso_account_id / sso_role_name, sso_session): checked as
-   botocore checks them, then an S3-CREDENTIAL-ERROR, since fetching SSO
-   role credentials is not done yet (#14)."
-  (%sso-credentials (%profile-name backend)))
+  "SSO profiles (sso_account_id / sso_role_name; sso_start_url / sso_region
+   in the profile, or in the [sso-session NAME] it names). The token comes
+   from ~/.aws/sso/cache/<sha1>.json, made by `aws sso login`: keyed by the
+   start URL, or by the session name for an sso-session, whose token is
+   refreshed through sso-oidc CreateToken inside
+   *SSO-TOKEN-REFRESH-SECONDS* (the cache file is rewritten). Role keys come
+   from GetRoleCredentials (portal.sso.REGION, or AWS_ENDPOINT_URL_SSO) and
+   are refreshed before they expire. No token, an expired one or a refused
+   one is an S3-CREDENTIAL-ERROR."
+  (%sso-credentials backend (%profile-name backend)))
 
 ;;; Assume role (botocore AssumeRoleProvider)
 
@@ -408,7 +559,7 @@
    web identity from the profile only, SSO, credentials file,
    credential_process, config file."
   (dolist (provider (list (lambda () (%web-identity-credentials backend profile t))
-                          (lambda () (%sso-credentials profile))
+                          (lambda () (%sso-credentials backend profile))
                           (lambda () (%shared-file-credentials profile))
                           (lambda () (%process-credentials profile))
                           (lambda () (%config-file-credentials profile)))

@@ -550,10 +550,208 @@ sso_region = us-east-1
 sso_account_id = 123456789012
 sso_role_name = Admin
 ") (".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json" . "{\"accessToken\": \"ssotok\", \"expiresAt\": \"2099-01-01T00:00:00Z\", \"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\"}"))
-     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
      :profile "dev"
-     :pending "SSO credentials (#14): cache key needs SHA-1"
-     :expect (:keys "AKIDSSO-123456789012-Admin-ssotok" "SECRETSSO" "TOKENSSO")))
+     :expect (:keys "AKIDSSO-123456789012-Admin-ssotok" "SECRETSSO" "TOKENSSO"))
+    (:name "sso-legacy-expired"
+     :doc "a legacy cached token past expiresAt is refused before the call"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"ssotok\", \"expiresAt\": \"{now-60}\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "UnauthorizedSSOTokenError"))
+    (:name "sso-legacy-unauthorized"
+     :doc "GetRoleCredentials answering 401 is an error"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"badtok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "UnauthorizedSSOTokenError"))
+    (:name "sso-legacy-invalid-token"
+     :doc "a cached token without expiresAt is an error"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json" . "{\"accessToken\": \"t\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "SSOTokenLoadError"))
+    (:name "sso-legacy-session-key-ignored"
+     :doc "a legacy profile does not read the sso-session cache key"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"ssotok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "SSOTokenLoadError"))
+    (:name "sso-session-token"
+     :doc "sso_session: the cache key is sha1(session name)"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"sesstok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:keys "AKIDSSO-123456789012-Admin-sesstok" "SECRETSSO" "TOKENSSO"))
+    (:name "sso-session-no-token"
+     :doc "sso_session without a cached token is an error"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"ssotok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "SSOTokenLoadError"))
+    (:name "sso-session-refresh"
+     :doc "a token inside the 15-minute window is refreshed (CreateToken)"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now+300}\", \"clientId\": \"cid\", \"clientSecret\": \"csecret\", \"refreshToken\": \"rt1\", \"registrationExpiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:keys "AKIDSSO-123456789012-Admin-REFRESHED-rt1" "SECRETSSO" "TOKENSSO"))
+    (:name "sso-session-refresh-expired"
+     :doc "an expired token with a refresh token is refreshed"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now-60}\", \"clientId\": \"cid\", \"clientSecret\": \"csecret\", \"refreshToken\": \"rt1\", \"registrationExpiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:keys "AKIDSSO-123456789012-Admin-REFRESHED-rt1" "SECRETSSO" "TOKENSSO"))
+    (:name "sso-session-refresh-outside-window"
+     :doc "a token with more than 15 minutes left is used as is"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now+3600}\", \"clientId\": \"cid\", \"clientSecret\": \"csecret\", \"refreshToken\": \"rt1\", \"registrationExpiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:keys "AKIDSSO-123456789012-Admin-oldtok" "SECRETSSO" "TOKENSSO"))
+    (:name "sso-session-refresh-fails"
+     :doc "a failed refresh keeps a token that has not expired"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now+300}\", \"clientId\": \"cid\", \"clientSecret\": \"csecret\", \"refreshToken\": \"badrefresh\", \"registrationExpiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:keys "AKIDSSO-123456789012-Admin-oldtok" "SECRETSSO" "TOKENSSO"))
+    (:name "sso-session-refresh-fails-expired"
+     :doc "a failed refresh of an expired token is an error"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now-60}\", \"clientId\": \"cid\", \"clientSecret\": \"csecret\", \"refreshToken\": \"badrefresh\", \"registrationExpiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "TokenRetrievalError"))
+    (:name "sso-session-expired-no-refresh"
+     :doc "an expired token without refresh fields is an error"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now-60}\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "TokenRetrievalError"))
+    (:name "sso-session-registration-expired"
+     :doc "an expired client registration means no refresh"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"oldtok\", \"expiresAt\": \"{now-60}\", \"clientId\": \"cid\", \"clientSecret\": \"csecret\", \"refreshToken\": \"rt1\", \"registrationExpiresAt\": \"{now-60}\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "TokenRetrievalError"))
+    (:name "sso-session-missing"
+     :doc "sso_session naming a missing [sso-session] is an error"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = nosuch
+"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "InvalidConfigError"))
+    (:name "sso-session-inconsistent"
+     :doc "a profile value that differs from its sso-session is an error"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_session = my-sso
+sso_region = eu-west-1
+[sso-session my-sso]
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+") (".aws/sso/cache/{sha1:my-sso}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"sesstok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc"))
+     :profile "dev"
+     :expect (:error "InvalidConfigError"))
+    (:name "sso-as-source-profile"
+     :doc "an SSO profile as an assume-role source_profile"
+     :files ((".aws/config" . "[profile dev]
+sso_account_id = 123456789012
+sso_role_name = Admin
+sso_start_url = https://d.awsapps.com/start
+sso_region = us-east-1
+[profile top]
+role_arn = arn:aws:iam::123456789012:role/r1
+source_profile = dev
+") (".aws/sso/cache/{sha1:https://d.awsapps.com/start}.json" . "{\"startUrl\": \"https://d.awsapps.com/start\", \"region\": \"us-east-1\", \"accessToken\": \"ssotok\", \"expiresAt\": \"2099-01-01T00:00:00Z\"}"))
+     :env (("AWS_ENDPOINT_URL_SSO" . "http://127.0.0.1:{port}/sso") ("AWS_ENDPOINT_URL_SSO_OIDC" . "http://127.0.0.1:{port}/oidc") ("AWS_ENDPOINT_URL_STS" . "http://127.0.0.1:{port}/sts") ("AWS_DEFAULT_REGION" . "us-east-1"))
+     :profile "top"
+     :expect (:keys "ASIA-r1-AKIDSSO-123456789012-Admin-ssotok" "SECRET-r1" "TOKEN-generated")))
   "botocore's Session(profile=PROFILE).get_credentials().get_frozen_credentials().")
 
 (defparameter +botocore-region-cases+
