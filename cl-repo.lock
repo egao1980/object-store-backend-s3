@@ -54,6 +54,10 @@
  (:system "cl-stack-executors" :version "0.2.0" :index-digest
   "sha256:074ef2b0c87fac2e1e7f3d6e456470d63431491ec49330c1b1cd340093bf6e31"
   :registry "https://ghcr.io")
+ (:system "cl-stack-pathlib" :version "0.14.0" :index-digest
+  "sha256:36552e596dd9356d65b8de9e28e2c44c3b7462418f4a898fa6fb1bb4d57800a7"
+  :registry "https://ghcr.io" :source-digest
+  "sha256:8c8f34db12ff9d77c0d890f4753185e35eea02d01f8512ba0283ea05a2da3691")
  (:system "cl-stack-ssl" :version "3.5.9.10" :index-digest
   "sha256:865293947a006df2bc5eb8e068ede991c79cf7b6e5f98c010a376ae143bbd2b6"
   :registry "https://ghcr.io")
@@ -93,8 +97,8 @@
  (:system "documentation-utils" :version "1.2.0" :index-digest
   "sha256:be75f6a771574fa4393889daa15cf358609ab2041126da7243da753844501088"
   :registry "https://ghcr.io")
- (:system "encoding-protocol" :version "0.8.1" :index-digest
-  "sha256:745b70b3cf64608b61d49786626933dcd3a8d048118c21991fa8276b0ff8a625"
+ (:system "encoding-protocol" :version "0.9.0" :index-digest
+  "sha256:063fa1a6273175ba4ac193f3673e54b1a529ae984ef97c8d620ed63ac8177182"
   :registry "https://ghcr.io")
  (:system "event-backend-libuv" :version "0.2.8" :index-digest
   "sha256:9c07d0b0b2a691f7bcc720c18d253f933f63f2a7e499c772786fe126b5241ae4"
@@ -217,4 +221,4 @@
 ;;; the project files this lock was resolved from
 (:inputs
  (("object-store-backend-s3.asd"
-   "sha256:2859131b959b98823113b604542c5c539bad16e8b4afd03d0f1b6f68c4fd44b3")))
+   "sha256:3e5cc192fe40fd3469d1d72bbe1ff63785846d8bc59d53091b38772ae350f3ed")))
