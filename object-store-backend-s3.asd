@@ -1,5 +1,5 @@
 (defsystem "object-store-backend-s3"
-  :version "0.5.1"
+  :version "0.5.2"
   :description "S3 / MinIO backend for object-store-protocol (SigV4; injectable HTTP)"
   :author "egao1980"
   :license "MIT"
@@ -23,7 +23,7 @@
                (:version "datetime-protocol" "0.6.0")
                "ip-protocol" "quri"
                ;; the SSO token cache is created 0600 (cl-stack-pathlib#68)
-               (:feature :sbcl "sb-posix"))
+               (:version "cl-stack-pathlib" "0.14.0"))
   :serial t
   :pathname "src"
   :components ((:file "package")
@@ -42,7 +42,7 @@
                "http-server-protocol" (:version "http-server-backend-hunchentoot" "0.6.0")
                (:version "http-backend-async" "0.5.2") "event-backend-libuv"
                "usocket" "quri" "json-protocol" "encoding-protocol" "datetime-protocol"
-               (:feature :sbcl "sb-posix"))
+               "cl-stack-pathlib")
   :pathname "tests"
   :serial t
   :components ((:file "package")

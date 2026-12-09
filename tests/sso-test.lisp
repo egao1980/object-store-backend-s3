@@ -59,7 +59,7 @@ sso_region = us-east-1
 (deftest sso-refresh-cache-file-mode
   ;; #17: the refreshed cache holds access + refresh tokens: 0600 as botocore
   ;; (mkstemp + os.replace). No mode bits on Windows.
-  #+(and sbcl unix)
+  #+(and unix (or sbcl ecl))
   (with-stub (port)
     (%with-aws-env (home ("AWS_ENDPOINT_URL_SSO" (format nil "http://127.0.0.1:~D/sso" port))
                          ("AWS_ENDPOINT_URL_SSO_OIDC" (format nil "http://127.0.0.1:~D/oidc" port)))
@@ -78,14 +78,13 @@ sso_region = us-east-1
                             (cons "clientSecret" "csecret")
                             (cons "refreshToken" "rt1")
                             (cons "registrationExpiresAt" "2099-01-01T00:00:00Z"))))
-        (sb-posix:chmod (uiop:native-namestring path) #o644)
+        (cl-stack-pathlib:fs-chmod (cl-stack-pathlib:make-local-filesystem) path #o644)
         (ok (equal "AKIDSSO-123456789012-Admin-REFRESHED-rt1" (s3-backend-credentials s3)))
-        (ok (= #o600 (logand #o777 (sb-posix:stat-mode
-                                    (sb-posix:stat (uiop:native-namestring path)))))
+        (ok (= #o600 (cl-stack-pathlib:file-stat-mode (cl-stack-pathlib:stat path)))
             "refreshed cache file is 0600")
         (ok (equal '("0ad374308c5a4e22f723adf10145eafad7c4031c.json")
                    (mapcar #'file-namestring
                            (uiop:directory-files (uiop:pathname-directory-pathname path))))
             "no temp file left"))))
-  #-(and sbcl unix)
+  #-(and unix (or sbcl ecl))
   (skip "no POSIX mode bits"))

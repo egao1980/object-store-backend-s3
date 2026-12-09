@@ -400,31 +400,10 @@
 
 (defun %write-private-file (path octets)
   "Replace PATH with OCTETS, owner-only (0600) as botocore's JSONFileCache:
-   a temp file in the same directory, created 0600 (O_EXCL), then renamed
-   over PATH, so the content is never readable by others. Windows: no mode
-   bits, a plain write.
-   sb-posix here: cl-stack-pathlib FS-WRITE-ATOMIC :MODE chmods after the
-   write (cl-stack-pathlib#68)."
-  (ensure-directories-exist path)
-  #+(and sbcl unix)
-  (let* ((target (uiop:native-namestring path))
-         (tmp (format nil "~A.~(~8,'0x~).tmp" target (random #x100000000 (make-random-state t))))
-         (done nil))
-    (unwind-protect
-         (let ((fd (sb-posix:open tmp (logior sb-posix:o-wronly sb-posix:o-creat sb-posix:o-excl)
-                                  #o600)))
-           (with-open-stream (out (sb-sys:make-fd-stream fd :output t :auto-close t
-                                                            :element-type '(unsigned-byte 8)))
-             (write-sequence octets out))
-           (sb-posix:rename tmp target)
-           (setf done t))
-      (unless done
-        (handler-case (sb-posix:unlink tmp)
-          (sb-posix:syscall-error () nil)))))
-  #-(and sbcl unix)
-  (with-open-file (out path :direction :output :if-exists :supersede
-                            :element-type '(unsigned-byte 8))
-    (write-sequence octets out))
+   cl-stack-pathlib's atomic write creates the temp file 0600 (O_EXCL) and
+   renames it over PATH, so the content is never readable by others.
+   Windows: no mode bits."
+  (cl-stack-pathlib:write-bytes path octets :mode #o600)
   path)
 
 (defun %sso-save-token (key token)
