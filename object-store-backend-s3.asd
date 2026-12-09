@@ -1,7 +1,7 @@
 (defsystem "object-store-backend-s3"
   :version "0.5.2"
   :description "S3 / MinIO backend for object-store-protocol (SigV4; injectable HTTP)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("object-store-protocol"
                (:version "encoding-protocol" "0.3.0")
