@@ -1,5 +1,5 @@
 (defsystem "object-store-backend-s3"
-  :version "0.5.2"
+  :version "0.6.0"
   :description "S3 / MinIO backend for object-store-protocol (SigV4; injectable HTTP)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -59,6 +59,7 @@
                (:file "chain-botocore-test")
                (:file "refresh-test")
                (:file "sso-test")
+               (:file "wire-safety-test")
                (:static-file "fixtures/gen-chain.py"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

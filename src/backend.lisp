@@ -75,11 +75,32 @@
     (values (if slash (subseq rest 0 slash) rest)
             (if slash (subseq rest slash) ""))))
 
+(defun %check-key (backend key)
+  "Signal OBJECT-STORE-ERROR unless KEY names an object (#21): a non-empty
+   string with no `.` or `..` path segment (a client or proxy that removes
+   dot segments would address another object or bucket)."
+  (flet ((refuse (why)
+           (error 'object-store-error :key key :store backend
+                                      :message (format nil "S3: ~a object key ~s" why key))))
+    (unless (and (stringp key) (plusp (length key)))
+      (refuse "empty"))
+    (loop for start = 0 then (1+ end)
+          for end = (position #\/ key :start start)
+          for segment = (subseq key start end)
+          when (or (string= segment ".") (string= segment ".."))
+            do (refuse "dot segment in")
+          while end)
+    key))
+
 (defun %object-path (backend key)
-  (let ((bucket (s3-backend-bucket backend)))
+  "Request path of KEY in BACKEND's bucket: `/bucket/KEY`, the key as given
+   (a leading `/` is part of the key, as in S3). KEY :BUCKET: the bucket
+   itself (ListObjectsV2); any other key must pass %CHECK-KEY."
+  (let ((bucket (s3-backend-bucket backend))
+        (key (if (eq key :bucket) "" (%check-key backend key))))
     (if bucket
-        (format nil "/~a/~a" bucket (string-left-trim "/" key))
-        (format nil "/~a" (string-left-trim "/" key)))))
+        (format nil "/~a/~a" bucket key)
+        (format nil "/~a" key))))
 
 (defun %host (backend)
   (nth-value 0 (%strip-scheme-host (s3-backend-endpoint backend))))
@@ -92,19 +113,21 @@
                     year month date hour min sec)
             (format nil "~4,'0d~2,'0d~2,'0d" year month date))))
 
-(defun build-s3-request (backend &key (method :get) key query body
+(defun build-s3-request (backend &key (method :get) (key :bucket) query body
                                  extra-headers
                                  amz-date date-stamp
                                  content-type)
   "Build a signed S3-HTTP-REQUEST. Does not send it. Credentials come from
    S3-BACKEND-CREDENTIALS (explicit, else the chain); a session token is
-   sent as the signed x-amz-security-token header."
+   sent as the signed x-amz-security-token header. KEY omitted (or
+   :BUCKET) addresses the bucket; a key that is empty or has a `.` / `..`
+   segment signals OBJECT-STORE-ERROR."
   (multiple-value-bind (access-key secret-key session-token)
       (s3-backend-credentials backend)
     (multiple-value-bind (auto-amz auto-date) (%amz-now)
       (let* ((amz-date (or amz-date auto-amz))
              (date-stamp (or date-stamp auto-date))
-             (path (%object-path backend (or key "")))
+             (path (%object-path backend key))
              (host (%host backend))
              (headers (copy-list extra-headers)))
         (unless (assoc "host" headers :test #'string-equal)
@@ -263,26 +286,84 @@
    :truncated-p (let ((s (%child-text root "IsTruncated")))
                   (and s (string-equal (string-trim " " s) "true") t))))
 
-(defun %raise-http (backend key status body)
+(defun %redirect-detail (body)
+  "(code endpoint region) from an S3 <Error> BODY, or NIL when the body is
+   not XML."
+  (when (%body-text body)
+    (handler-case
+        (let ((root (xml-protocol:document-root-element
+                     (xml-protocol:decode-octets (utf8-octets body)))))
+          (list (%child-text root "Code")
+                (%child-text root "Endpoint")
+                (%child-text root "Region")))
+      (xml-protocol:xml-error () nil))))
+
+(defun %raise-http (backend key status body &optional headers)
+  "Signal for any STATUS outside 2xx (#20): OBJECT-NOT-FOUND (404),
+   OBJECT-PRECONDITION-FAILED (412), else OBJECT-STORE-ERROR. A 3xx (S3's
+   PermanentRedirect / TemporaryRedirect for a bucket in another region)
+   names the endpoint and region S3 sent."
   (cond
+    ((<= 200 status 299) nil)
     ((= status 404)
      (error 'object-not-found :key key :store backend
-            :message (format nil "S3 404 ~a" key)))
+                              :message (format nil "S3 404 ~a" key)))
     ((= status 412)
      (error 'object-precondition-failed :key key :store backend
-            :message "S3 412 precondition failed"))
-    ((>= status 400)
+                                        :message "S3 412 precondition failed"))
+    ((<= 300 status 399)
+     (destructuring-bind (&optional code endpoint region) (%redirect-detail body)
+       (error 'object-store-error :key key :store backend
+                                  :message (format nil "S3 HTTP ~a~@[ ~a~]: not followed~@[; endpoint ~a~]~@[; region ~a~]~@[; location ~a~]"
+                                                   status code endpoint
+                                                   (or region (%header-value headers "x-amz-bucket-region"))
+                                                   (%header-value headers "location")))))
+    (t
      (error 'object-store-error :key key :store backend
-            :message (format nil "S3 HTTP ~a~@[ ~a~]" status
-                             (%body-text body))))
-    (t nil)))
+                                :message (format nil "S3 HTTP ~a~@[ ~a~]" status
+                                                 (%body-text body))))))
+
+(defun %http-token-char-p (char)
+  "CHAR is an RFC 9110 tchar."
+  (or (char<= #\a char #\z) (char<= #\A char #\Z) (char<= #\0 char #\9)
+      (find char "!#$%&'*+-.^_`|~")))
+
+(defun %metadata-headers (store key metadata)
+  "METADATA alist (name . value) → `x-amz-meta-NAME` request headers (#22),
+   so a name can never set another S3 header. A name must be an HTTP token
+   and a value must hold no control character, or OBJECT-STORE-ERROR."
+  (loop for (name . value) in metadata
+        for n = (string-downcase (string name))
+        for v = (princ-to-string value)
+        do (unless (and (plusp (length n)) (every #'%http-token-char-p n))
+             (error 'object-store-error :key key :store store
+                                        :message (format nil "S3: metadata name ~s is not an HTTP token" n)))
+           (when (find-if (lambda (c) (or (and (char< c #\Space) (char/= c #\Tab))
+                                          (char= c (code-char 127))))
+                          v)
+             (error 'object-store-error :key key :store store
+                                        :message (format nil "S3: metadata ~s has a control character in its value" n)))
+        collect (cons (concatenate 'string "x-amz-meta-" n) v)))
+
+(defun %metadata-from-headers (headers)
+  "`x-amz-meta-*` response HEADERS (alist or hash-table) → metadata alist,
+   names without the prefix, lowercased."
+  (let ((out '()))
+    (flet ((take (name value)
+             (when (or (stringp name) (symbolp name))
+               (let ((n (string-downcase (string name))))
+                 (when (and (> (length n) 11) (string= "x-amz-meta-" n :end2 11))
+                   (push (cons (subseq n 11) value) out))))))
+      (cond ((hash-table-p headers) (maphash #'take headers))
+            ((listp headers) (loop for (n . v) in headers do (take n v)))))
+    (nreverse out)))
 
 (defmethod put-object ((store s3-backend) key data &key content-type metadata
                        if-match if-none-match)
   (call-with-object-store-retry
    (lambda ()
      (let* ((bytes (coerce-object-octets data))
-            (extra (copy-list metadata)))
+            (extra (%metadata-headers store key metadata)))
        (when if-match
          (push (cons "if-match" if-match) extra))
        (when if-none-match
@@ -293,7 +374,7 @@
                                      :extra-headers extra))
               (resp (%invoke-http store req))
               (status (%response-status resp)))
-         (%raise-http store key status (%response-body resp))
+         (%raise-http store key status (%response-body resp) (%response-headers resp))
          (make-object-stat :key key
                            :size (length bytes)
                            :etag (%etag-from-headers (%response-headers resp))
@@ -313,7 +394,7 @@
            (use-value (value)
              :report "Use a supplied object body"
              (return-from get-object (emit-object-body value :stream stream)))))
-       (%raise-http store key status body)
+       (%raise-http store key status body (%response-headers resp))
        ;; An empty object: no body, or an empty vector of any element type
        ;; (#() is not octets for COERCE-OBJECT-OCTETS).
        (emit-object-body (if (and body (plusp (length body)))
@@ -333,7 +414,7 @@
            (use-value (value)
              :report "Treat as deleted"
              (return-from delete-object value))))
-       (%raise-http store key status (%response-body resp))
+       (%raise-http store key status (%response-body resp) (%response-headers resp))
        t))))
 
 (defmethod head-object ((store s3-backend) key &key)
@@ -351,7 +432,7 @@
            (use-value (value)
              :report "Use a supplied object-stat"
              (return-from head-object value))))
-       (%raise-http store key status (%response-body resp))
+       (%raise-http store key status (%response-body resp) (%response-headers resp))
        (let ((headers (%response-headers resp)))
          (make-object-stat
           :key key
@@ -359,7 +440,8 @@
           :etag (%etag-from-headers headers)
           :content-type (or (%header-value headers "content-type")
                             "application/octet-stream")
-          :last-modified (%header-value headers "last-modified")))))))
+          :last-modified (%header-value headers "last-modified")
+          :metadata (%metadata-from-headers headers)))))))
 
 (defmethod list-objects ((store s3-backend) &key prefix continuation-token max-keys)
   (let* ((query (append (when prefix (list (cons "prefix" prefix)))
@@ -368,10 +450,10 @@
                         (when max-keys
                           (list (cons "max-keys" (princ-to-string max-keys))))
                         (list (cons "list-type" "2"))))
-         (req (build-s3-request store :method :get :key "" :query query))
+         (req (build-s3-request store :method :get :query query))
          (resp (%invoke-http store req))
          (status (%response-status resp)))
-    (%raise-http store nil status (%response-body resp))
+    (%raise-http store nil status (%response-body resp) (%response-headers resp))
     (parse-list-objects-v2 (%parse-xml store nil (%response-body resp)))))
 
 (defmethod presign-url ((store s3-backend) key &key (method :get) (expires 3600)
@@ -408,10 +490,10 @@
 (defmethod create-multipart-upload ((store s3-backend) key &key content-type metadata)
   (let* ((query (list (cons "uploads" "")))
          (req (build-s3-request store :method :post :key key :query query
-                                :content-type content-type
-                                :extra-headers metadata))
+                                      :content-type content-type
+                                      :extra-headers (%metadata-headers store key metadata)))
          (resp (%invoke-http store req)))
-    (%raise-http store key (%response-status resp) (%response-body resp))
+    (%raise-http store key (%response-status resp) (%response-body resp) (%response-headers resp))
     (let ((upload-id (%child-text (%parse-xml store key (%response-body resp)) "UploadId")))
       (unless (and upload-id (plusp (length upload-id)))
         (error 'object-store-error :key key :store store
@@ -424,7 +506,7 @@
                       (cons "uploadId" upload-id)))
          (req (build-s3-request store :method :put :key key :query query :body bytes))
          (resp (%invoke-http store req)))
-    (%raise-http store key (%response-status resp) (%response-body resp))
+    (%raise-http store key (%response-status resp) (%response-body resp) (%response-headers resp))
     (or (%etag-from-headers (%response-headers resp)) "")))
 
 (defmethod complete-multipart-upload ((store s3-backend) key upload-id parts &key)
@@ -444,12 +526,12 @@
                                 :body xml
                                 :content-type "application/xml"))
          (resp (%invoke-http store req)))
-    (%raise-http store key (%response-status resp) (%response-body resp))
+    (%raise-http store key (%response-status resp) (%response-body resp) (%response-headers resp))
     (make-object-stat :key key :etag (%etag-from-headers (%response-headers resp)))))
 
 (defmethod abort-multipart-upload ((store s3-backend) key upload-id &key)
   (let* ((query (list (cons "uploadId" upload-id)))
          (req (build-s3-request store :method :delete :key key :query query))
          (resp (%invoke-http store req)))
-    (%raise-http store key (%response-status resp) (%response-body resp))
+    (%raise-http store key (%response-status resp) (%response-body resp) (%response-headers resp))
     t))

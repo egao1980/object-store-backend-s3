@@ -1,6 +1,6 @@
 # object-store-backend-s3
 
-S3 / MinIO backend for [`object-store-protocol`](https://github.com/egao1980/object-store-protocol). It builds signed HTTP requests (AWS SigV4) and sends them through [`http-protocol`](https://github.com/egao1980/http-protocol) by default, or through an `http-fn` you inject. The unit tests need no live MinIO. **OCI: 0.5.0.**
+S3 / MinIO backend for [`object-store-protocol`](https://github.com/egao1980/object-store-protocol). It builds signed HTTP requests (AWS SigV4) and sends them through [`http-protocol`](https://github.com/egao1980/http-protocol) by default, or through an `http-fn` you inject. The unit tests need no live MinIO. **OCI: 0.6.0.**
 
 SHA-256 and HMAC-SHA256 come from `crypto-protocol`: its built-in code from 0.3.1 on, so no crypto backend is needed (a loaded one, such as `crypto-backend-ironclad`, takes over). UTF-8, hex and RFC 3986 percent-encoding come from `encoding-protocol`, so non-ASCII keys sign and address correctly. S3 XML (ListObjectsV2, multipart) is parsed and written with `xml-protocol`. `~/.aws/credentials` and `~/.aws/config` are read with `cl-stack-config`'s `parse-ini` (0.3.1 or later), which reads them as botocore does (`configparser.RawConfigParser`): comments are whole lines only, so a secret may hold `#` and `;`, and option names are lowercased.
 
@@ -21,7 +21,7 @@ SHA-256 and HMAC-SHA256 come from `crypto-protocol`: its built-in code from 0.3.
 
 | `:http-fn` | What happens |
 |------------|--------------|
-| NIL (default) | `send-with-http-protocol` calls `http:request` with the bound `http-protocol:*http-backend*` / `*http-client*`. When no backend is bound and `cl-stack-http` is loaded, it uses `(cl-stack-http:ensure-http-backend)`, its `:auto` order. Without either it signals `object-store-error`. Bodies are kept as S3 stored them (`:decompress nil`), and 4xx/5xx come back as responses that map to `object-not-found`, `object-precondition-failed` or `object-store-error`. |
+| NIL (default) | `send-with-http-protocol` calls `http:request` with the bound `http-protocol:*http-backend*` / `*http-client*`. When no backend is bound and `cl-stack-http` is loaded, it uses `(cl-stack-http:ensure-http-backend)`, its `:auto` order. Without either it signals `object-store-error`. Bodies are kept as S3 stored them (`:decompress nil`), and any status outside 2xx comes back as a response that maps to `object-not-found` (404), `object-precondition-failed` (412) or `object-store-error`. A 3xx is an error too: S3 answers a bucket in another region with `301 PermanentRedirect`, and the message names the endpoint and region S3 sent. |
 | a function | Called with the `s3-http-request` (`s3-http-request-method` / `-url` / `-headers` / `-body`), always, whatever else the image loaded. It returns an `http-protocol:http-response`, a list `(status body headers)`, or a plist `(:status … :body … :headers …)`. |
 
 ## Credentials (botocore chain)
@@ -58,6 +58,12 @@ A key id without a secret (or, for explicit `:access-key` / `:secret-key`, the r
 - Region: `:region`, else `AWS_REGION`, `AWS_DEFAULT_REGION`, the profile's `region`, `us-east-1`. botocore does not read `AWS_REGION`; this backend reads it first, as other AWS SDKs do.
 - Endpoint: `:endpoint`, else `configured-endpoint-url`: `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL`, the profile's `services = NAME` section (`[services NAME]` → `s3 =` → `endpoint_url = …`), the profile's `endpoint_url`; none of them with `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS` / `ignore_configured_endpoint_urls` true. Else `default-s3-endpoint`: `https://s3.amazonaws.com` for us-east-1, `https://s3.REGION.amazonaws.com` (`.com.cn` for `cn-*`) otherwise. From 0.4.0 a non-us-east-1 region gets its regional endpoint.
 - STS uses the same lookup for `sts` (`AWS_ENDPOINT_URL_STS`, …), else `https://sts.REGION.amazonaws.com`.
+
+## Keys and metadata
+
+- A key is used as given after `/bucket/`: a leading `/` is part of the key, as in S3 (`"/a"` and `"a"` are two objects).
+- An empty key, or one with a `.` or `..` segment (`"a/../b"`), signals `object-store-error` before anything is sent.
+- `:metadata` `(("color" . "red"))` is sent as `x-amz-meta-color: red` (user metadata), so it can never set another S3 header such as `x-amz-acl`. A name that is not an HTTP token, or a value with a control character (CR, LF, …), signals `object-store-error`. `head-object` returns the `x-amz-meta-*` headers in `object-stat-metadata`, names without the prefix.
 
 ## Presigned URLs
 
