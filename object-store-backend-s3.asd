@@ -36,7 +36,8 @@
   :in-order-to ((test-op (test-op "object-store-backend-s3/tests"))))
 
 (defsystem "object-store-backend-s3/tests"
-  :depends-on ("object-store-backend-s3" "http-protocol" "rove"
+  :depends-on ("object-store-backend-s3" "http-protocol" (:version "rove" "0.15.1")
+               (:version "rove-fixtures" "0.1.2")
                ;; the local stub for container / IMDS / STS (#6): a loopback
                ;; server, requests through http-backend-async
                "http-server-protocol" (:version "http-server-backend-hunchentoot" "0.6.0")
