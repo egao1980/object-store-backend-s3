@@ -1,5 +1,5 @@
 (defsystem "object-store-backend-s3"
-  :version "0.6.0"
+  :version "0.6.1"
   :description "S3 / MinIO backend for object-store-protocol (SigV4; injectable HTTP)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -18,8 +18,7 @@
                (:version "cl-stack-config" "0.3.1")
                ;; the rest of the chain (#6): container / IMDS / STS JSON and
                ;; XML, credential_process, expiry times, loopback check
-               "json-protocol" "json-backend-jzon"
-               "process-protocol" "process-backend-uiop"
+               (:version "json-protocol" "0.22.0") "process-protocol" "process-backend-uiop"
                (:version "datetime-protocol" "0.6.0")
                "ip-protocol" "quri"
                ;; the SSO token cache is created 0600 (cl-stack-pathlib#68)
