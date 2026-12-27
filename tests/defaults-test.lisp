@@ -90,7 +90,8 @@ aws_session_token = TOKENDEV
 
 (defun %unsetenv (name)
   "Remove NAME from the environment (UIOP can only set it). On Windows the
-   CRT's _putenv(\"NAME=\") removes it."
+   CRT's _putenv(\"NAME=\") removes it. \"\" is no substitute: botocore, and
+   the backend, read an empty AWS_PROFILE as a profile name (#26)."
   #+(and sbcl win32)
   (sb-alien:alien-funcall
    (sb-alien:extern-alien "_putenv" (function sb-alien:int sb-alien:c-string))
@@ -99,7 +100,8 @@ aws_session_token = TOKENDEV
   (sb-alien:alien-funcall
    (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
    name)
-  #-sbcl (setf (uiop:getenv name) "")
+  #+ccl (ccl:unsetenv name)
+  #-(or sbcl ccl) (setf (uiop:getenv name) "")
   (values))
 
 (defun %call-with-aws-env (bindings thunk)

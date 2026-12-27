@@ -1,5 +1,5 @@
 (defsystem "object-store-backend-s3"
-  :version "0.6.1"
+  :version "0.6.2"
   :description "S3 / MinIO backend for object-store-protocol (SigV4; injectable HTTP)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -47,6 +47,8 @@
   :serial t
   :components ((:file "package")
                (:file "signing-test")
+               (:file "sigv4-cases")
+               (:file "sigv4-test")
                (:file "defaults-test")
                (:file "credentials-edge-test")
                (:file "profile-precedence-test")
