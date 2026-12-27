@@ -15,30 +15,42 @@
       "/"
       (uri-encode path :encode-slash nil)))
 
+(defun %collapse-spaces (string)
+  "STRING trimmed, each run of white space one space, as botocore and the AWS
+SDK for Java do, tabs included."
+  (with-output-to-string (out)
+    (let ((gap nil) (started nil))
+      (loop for char across string
+            do (cond ((member (char-code char) '(9 10 11 12 13 32)) (setf gap t))
+                     (t (when (and gap started) (write-char #\Space out))
+                        (write-char char out)
+                        (setf gap nil started t)))))))
+
 (defun %normalize-headers (headers)
-  "HEADERS is an alist (name . value). Names lowercased, values trimmed, sorted."
-  (let ((pairs (mapcar (lambda (h)
-                         (cons (string-downcase
-                                (etypecase (car h)
-                                  (string (car h))
-                                  (symbol (symbol-name (car h)))))
-                               (string-trim '(#\Space #\Tab) (princ-to-string (cdr h)))))
-                       headers)))
-    (sort (copy-list pairs) #'string< :key #'car)))
+  "HEADERS is an alist (name . value). Names lowercased and sorted, white space
+in values collapsed, the values of a repeated name joined by commas."
+  (let ((merged '()))
+    (loop for (name . value) in headers
+          for key = (string-downcase (string name))
+          for text = (%collapse-spaces (princ-to-string value))
+          for known = (assoc key merged :test #'string=)
+          do (if known
+                 (setf (cdr known) (format nil "~a,~a" (cdr known) text))
+                 (push (cons key text) merged)))
+    (sort merged #'string< :key #'car)))
 
 (defun canonical-query (query)
-  "QUERY is an alist. Sorted, URI-encoded keys and values."
-  (if (null query)
-      ""
-      (format nil "~{~a~^&~}"
-              (mapcar (lambda (pair)
-                        (format nil "~a=~a"
-                                (uri-encode (string (car pair)))
-                                (uri-encode (if (cdr pair)
-                                                (princ-to-string (cdr pair))
-                                                ""))))
-                      (sort (copy-list query) #'string<
-                            :key (lambda (p) (string (car p))))))))
+  "QUERY is an alist. URI-encoded keys and values, sorted by key, then value."
+  (let ((pairs (loop for (key . value) in query
+                     collect (cons (uri-encode (string key))
+                                   (uri-encode (if value (princ-to-string value) ""))))))
+    (format nil "~{~a~^&~}"
+            (loop for (key . value)
+                    in (sort pairs (lambda (a b)
+                                     (or (string< (car a) (car b))
+                                         (and (string= (car a) (car b))
+                                              (string< (cdr a) (cdr b))))))
+                  collect (format nil "~a=~a" key value)))))
 
 (defun canonical-request (method path query headers payload-hash)
   "SigV4 canonical request string.

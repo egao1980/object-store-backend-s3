@@ -456,11 +456,21 @@
     (%raise-http store nil status (%response-body resp) (%response-headers resp))
     (parse-list-objects-v2 (%parse-xml store nil (%response-body resp)))))
 
+(defun %check-expires (store key expires)
+  "Signal OBJECT-STORE-ERROR unless EXPIRES is what SigV4 takes: whole seconds,
+one week at most (#24). S3 refuses the URL otherwise, only when it is used."
+  (unless (typep expires '(integer 1 604800))
+    (error 'object-store-error
+           :key key :store store
+           :message (format nil "S3: presign-url :expires is ~s, not 1 to 604800 seconds"
+                            expires))))
+
 (defmethod presign-url ((store s3-backend) key &key (method :get) (expires 3600)
                         amz-date date-stamp)
   "SigV4 query-string URL for KEY. The payload hash is UNSIGNED-PAYLOAD (a
    presigned URL cannot know the body); temporary credentials add
    X-Amz-Security-Token. AMZ-DATE / DATE-STAMP fix the signing time (tests)."
+  (%check-expires store key expires)
   (multiple-value-bind (access-key secret-key session-token)
       (s3-backend-credentials store)
     (multiple-value-bind (auto-amz auto-date) (%amz-now)
