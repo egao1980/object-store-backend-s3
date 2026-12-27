@@ -163,7 +163,10 @@
       (http-server-protocol:stop server))))
 
 (defmacro with-stub ((port) &body body)
-  `(call-with-stub (lambda (,port) (declare (ignorable ,port)) ,@body)))
+  "BODY with PORT of a running stub server. The cases that need it also set
+environment variables, so ABCL skips here."
+  `(unless (%skip-fixed-environment-p)
+     (call-with-stub (lambda (,port) (declare (ignorable ,port)) ,@body))))
 
 ;; http-backend-async runs on libuv here (as dns-backend-doh does)
 (unless http-backend-async:*event-backend-maker*

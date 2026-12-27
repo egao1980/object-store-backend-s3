@@ -143,20 +143,21 @@ aws_secret_access_key = SECRETCFG
     (ok (search "x-amz-security-token" (cdr (assoc "authorization" headers :test #'string-equal))))))
 
 (deftest region-from-environment
-  (let ((saved (mapcar (lambda (n) (cons n (uiop:getenv n)))
-                       '("AWS_REGION" "AWS_DEFAULT_REGION"))))
-    (unwind-protect
-         (progn
-           (setf (uiop:getenv "AWS_REGION") ""
-                 (uiop:getenv "AWS_DEFAULT_REGION") "eu-central-1")
-           (ok (equal "eu-central-1" (s3-backend-region (make-s3-backend))))
-           (setf (uiop:getenv "AWS_REGION") "ap-south-1")
-           (ok (equal "ap-south-1" (s3-backend-region (make-s3-backend))) "AWS_REGION first")
-           (ok (equal "us-west-2" (s3-backend-region (make-s3-backend :region "us-west-2")))
-               "explicit :region wins")
-           (setf (uiop:getenv "AWS_REGION") "" (uiop:getenv "AWS_DEFAULT_REGION") "")
-           (ok (equal "us-east-1" (s3-backend-region (make-s3-backend)))))
-      (loop for (n . v) in saved do (setf (uiop:getenv n) (or v ""))))))
+  (unless (%skip-fixed-environment-p)
+    (let ((saved (mapcar (lambda (n) (cons n (uiop:getenv n)))
+                         '("AWS_REGION" "AWS_DEFAULT_REGION"))))
+      (unwind-protect
+           (progn
+             (setf (uiop:getenv "AWS_REGION") ""
+                   (uiop:getenv "AWS_DEFAULT_REGION") "eu-central-1")
+             (ok (equal "eu-central-1" (s3-backend-region (make-s3-backend))))
+             (setf (uiop:getenv "AWS_REGION") "ap-south-1")
+             (ok (equal "ap-south-1" (s3-backend-region (make-s3-backend))) "AWS_REGION first")
+             (ok (equal "us-west-2" (s3-backend-region (make-s3-backend :region "us-west-2")))
+                 "explicit :region wins")
+             (setf (uiop:getenv "AWS_REGION") "" (uiop:getenv "AWS_DEFAULT_REGION") "")
+             (ok (equal "us-east-1" (s3-backend-region (make-s3-backend)))))
+        (loop for (n . v) in saved do (setf (uiop:getenv n) (or v "")))))))
 
 ;;; Presigned URLs (AWS SigV4 query-string example) and temporary credentials
 

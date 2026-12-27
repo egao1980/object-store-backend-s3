@@ -86,7 +86,7 @@
 (defun %replay (cases fn)
   "Replay CASES through FN; → (values agree total skipped)."
   (let ((agree 0) (total 0) (skipped '()))
-    (dolist (case cases)
+    (dolist (case (unless (%skip-fixed-environment-p) cases))
       (destructuring-bind (&key name doc expect pending divergence posix &allow-other-keys) case
         (testing (format nil "~A: ~A" name doc)
           (cond ((or pending divergence)
