@@ -88,6 +88,11 @@ aws_session_token = TOKENDEV
     (write-string text s))
   path)
 
+(defun %skip-fixed-environment-p ()
+  "On ABCL skip and return T: a JVM cannot change its environment (#30)."
+  #+abcl (progn (skip "a JVM cannot change its environment variables") t)
+  #-abcl nil)
+
 (defun %unsetenv (name)
   "Remove NAME from the environment (UIOP can only set it). On Windows the
    CRT's _putenv(\"NAME=\") removes it. \"\" is no substitute: botocore, and
@@ -125,8 +130,9 @@ aws_session_token = TOKENDEV
       (uiop:delete-directory-tree home :validate t :if-does-not-exist :ignore))))
 
 (defmacro %with-aws-env ((home &rest bindings) &body body)
-  `(%call-with-aws-env (list ,@(loop for (n v) in bindings collect `(cons ,n ,v)))
-                       (lambda (,home) (declare (ignorable ,home)) ,@body)))
+  `(unless (%skip-fixed-environment-p)
+     (%call-with-aws-env (list ,@(loop for (n v) in bindings collect `(cons ,n ,v)))
+                         (lambda (,home) (declare (ignorable ,home)) ,@body))))
 
 (defun %auth-of (backend)
   "Authorization header of a fixed-time signed GET, or the condition."

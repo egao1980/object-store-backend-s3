@@ -212,7 +212,8 @@
      ("日本/é.txt" nil "%E6%97%A5%E6%9C%AC/%C3%A9.txt")
      ("a b/c" t "a%20b%2Fc")
      ("a b/c" nil "a%20b/c")
-     ("😀" t "%F0%9F%98%80")
+     ;; U+1F600; ABCL reads it wrong in a source string (#30)
+     ((encoding-protocol:percent-decode "%F0%9F%98%80") t "%F0%9F%98%80")
      ("Ab0-._~" t "Ab0-._~"))
   (ok (string= expected
                (uri-encode input :encode-slash encode-slash))))

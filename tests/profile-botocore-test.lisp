@@ -47,7 +47,7 @@
                        (string= (second expect) "ProfileNotFound")))))))
 
 (deftest profile-selection-matches-botocore
-  (dolist (case +botocore-profile-cases+)
+  (dolist (case (unless (%skip-fixed-environment-p) +botocore-profile-cases+))
     (destructuring-bind (&key name doc expect env &allow-other-keys) case
       (testing (format nil "~A: ~A" name doc)
         (if (and (uiop:os-windows-p)
