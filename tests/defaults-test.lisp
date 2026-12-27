@@ -106,7 +106,8 @@ aws_session_token = TOKENDEV
    (sb-alien:extern-alien "unsetenv" (function sb-alien:int sb-alien:c-string))
    name)
   #+ccl (ccl:unsetenv name)
-  #-(or sbcl ccl) (setf (uiop:getenv name) "")
+  #+miser (setf (miser-sys:getenv name) nil)
+  #-(or sbcl ccl miser) (setf (uiop:getenv name) "")
   (values))
 
 (defun %call-with-aws-env (bindings thunk)
